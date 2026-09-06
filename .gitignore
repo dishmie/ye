@@ -1,0 +1,13 @@
+# AutoHotkey 编译产物
+*.exe
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# 临时文件
+*.bak
+*.tmp
+*~
