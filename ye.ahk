@@ -25,11 +25,42 @@ Menu, Tray, Icon, d:\yangbalu\ico\eden\ye.ico
 
 
 ; --- 状态灯初始化 ---
-Global IndicatorX := A_ScreenWidth - 80
-Global IndicatorY := A_ScreenHeight - 80
-Gui, ModeIndicator:New, +AlwaysOnTop -Caption +ToolWindow +Disabled +E0x20
-Gui, ModeIndicator:Color, 39C5BB
-Gui, ModeIndicator:Show, x%IndicatorX% y%IndicatorY% w30 h30 NoActivate
+; 左上四分之一圆指示灯: Life=苍绿 / Work=琥珀橙, 两色在深浅背景上都可见
+Global IndicatorSize := 30
+Global ColorLife := "39C5BB"    ; 苍绿 (初音色)
+Global ColorWork := "FF6B35"    ; 琥珀橙, 与苍绿在色相环上接近对角, 一眼可辨
+
+; 用工作区(不含任务栏)的下边界定位, 灯正好嵌在任务栏上方的右下角。
+; 直接读系统值而非硬编码任务栏高度, 可自适应 DPI / 任务栏尺寸 / 任务栏位置。
+SysGet, WorkArea, MonitorWorkArea
+Global IndicatorX := WorkAreaRight  - IndicatorSize   ; 完全贴右边缘
+Global IndicatorY := WorkAreaBottom - IndicatorSize   ; 完全贴任务栏上沿
+
+; E0x20  = WS_EX_TRANSPARENT   鼠标穿透
+; E0x80  = WS_EX_TOOLWINDOW    不进 Alt+Tab
+; E0x8000000 = WS_EX_NOACTIVATE 不参与激活竞争 (防止被 Win+D / 切窗口顶掉)
+Gui, ModeIndicator:New, +AlwaysOnTop -Caption +ToolWindow +Disabled +E0x20 +E0x8000000 +LastFound
+Gui, ModeIndicator:Color, %ColorLife%
+Gui, ModeIndicator:Show, x%IndicatorX% y%IndicatorY% w%IndicatorSize% h%IndicatorSize% NoActivate
+SetIndicatorStyle(ColorLife)
+return   ; ← 自动执行段到此结束, 下面的函数不会被顺序执行
+
+; 裁成左上四分之一圆(扇形圆心在左上角), 并设置整体半透明
+SetIndicatorStyle(color) {
+    global IndicatorSize
+    Gui, ModeIndicator:Color, %color%
+    Gui, ModeIndicator:+LastFound
+    ; 画一个 2 倍直径的椭圆, 圆心落在窗口左上角 (0,0):
+    ; 椭圆范围 = (-Size,-Size) 到 (Size,Size)。
+    ; 与窗口矩形 (0,0)-(Size,Size) 相交后只剩右下象限,
+    ; 该象限的圆弧凸向右下 —— 即缺口在左上, 圆弧朝屏幕内侧。
+    D := IndicatorSize + 1
+    hRgn := DllCall("CreateEllipticRgn", "Int", 0, "Int", 0
+                  , "Int", D * 2, "Int", D * 2, "Ptr")
+    DllCall("SetWindowRgn", "Ptr", WinExist(), "Ptr", hRgn, "Int", true)
+    ; 半透明, 不喧宾夺主
+    WinSet, Transparent, 200
+}
 
 ; --- 2. 基础快捷键 (无需 CapsDown 状态) ---
 !WheelUp::Send,{WheelLeft}
@@ -125,11 +156,11 @@ global currentMode := "life"
 ^!F11::
     if (currentMode = "work") {
         currentMode := "life"
-        Gui, ModeIndicator:Color, 39C5BB ; 苍绿色
+        SetIndicatorStyle(ColorLife)
         ShowCustomToolTip("模式: Life  ", 1500)
     } else {
         currentMode := "work"
-        Gui, ModeIndicator:Color, 000000 ; 红色
+        SetIndicatorStyle(ColorWork)
         ShowCustomToolTip("模式: Work  ", 1500)
     }
 return
@@ -289,8 +320,9 @@ return
 *g::NavG()
 
 ; --- 2. 鼠标与辅助宏 ---
-f::DllCall("mouse_event", "UInt", 0x02|0x04, "UInt", 0, "UInt", 0, "UInt", 0, "UPtr", 0)
-e::DllCall("mouse_event", "UInt", 0x08|0x10, "UInt", 0, "UInt", 0, "UInt", 0, "UPtr", 0)
+; 按一下 f/e = 单击鼠标左/右键
+f::Click, Left
+e::Click, Right
 v::
     isMouseClickOn := true
     MouseGetPos xpos,ypos
