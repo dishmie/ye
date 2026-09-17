@@ -51,6 +51,16 @@ class Config {
         doubleTapMs:   300     ; gg 判定为双击的时间窗(ms)
     }
 
+    ; --- 热键速率告警 ---
+    ; AHK 默认 70 次 / 2000ms 就弹告警。滚轮倾斜类鼠标会连续发大量事件
+    ; (实测入站 ~38 事件/秒), 每个都命中滚轮热键, 正常操作就会撞到阈值。
+    ; 放宽到 500/2000 —— 真正的 Send 死循环是每秒上万次, 这个量级仍拦得住。
+    ; 想彻底关掉弹窗: interval 设为 0。
+    static HotkeyRate := {
+        interval:       2000,   ; 统计窗口(ms), 0 = 完全关闭告警弹窗
+        maxPerInterval: 500     ; 窗口内允许的热键激活次数上限
+    }
+
     ; --- 路径 ---
     static Paths := {
         trayIcon:  "d:\yangbalu\ico\eden\ye.ico",

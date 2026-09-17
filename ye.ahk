@@ -31,6 +31,13 @@ SendMode "Input"
 SetWorkingDir A_ScriptDir
 
 #Include config.ahk
+
+; --- 热键速率告警阈值 (必须在注册热键之前设置) ---
+; 滚轮倾斜类鼠标会连续发大量事件, 正常操作就会撞到默认的 70/2000ms 而弹窗。
+; 阈值在 config.ahk 里调。
+A_HotkeyInterval        := Config.HotkeyRate.interval
+A_MaxHotkeysPerInterval := Config.HotkeyRate.maxPerInterval
+
 #Include lib\Util.ahk
 #Include lib\Gdip.ahk
 #Include modules\Indicator.ahk

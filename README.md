@@ -60,6 +60,11 @@ static Modules := Map(
 | `Ctrl+Shift+F9` | 开 / 关短信监听 |
 | `Alt+Shift+R` | 正则生成器 |
 | `Ctrl+Shift+N` | 新建 Hugo 博文 |
+| `Alt+滚轮` | 横向滚动（跨 Barrier 也正常） |
+
+> `Alt+滚轮` 必须写成 `!` 前缀 + `Send("{Blind}...")`，两者缺一不可，
+> 原因见 `modules/Basic.ahk` 顶部的实证记录。热键速率告警阈值在
+> `config.ahk` 的 `HotkeyRate` 里调。
 
 按住 `F13` 进入导航模式：
 
