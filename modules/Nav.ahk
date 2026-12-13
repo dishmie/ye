@@ -29,14 +29,42 @@
 ;   r                  鼠标归中
 ;   . / i              插入日期 / 时间
 ;   y / p              复制 / 粘贴
+;   t                  置顶 / 取消置顶当前窗口
+;   滚轮 / 中键        调节当前窗口透明度 / 还原 100%
+;   ; / '              降低 / 提高屏幕亮度 (内置屏 WMI + 外接屏 DDC/CI)
+;   [ / ]              降低 / 提高系统音量
+;   s                  Windows 自带截图 (Win+Shift+S)
+;   q                  切换麦克风静音 (系统默认录音设备)
+;   a                  切换防休眠 (保持亮屏)
+;   x                  双击强杀当前窗口进程 (支持卡死未响应窗口)
 ; ==============================================================================
 
 class Nav {
     static capsDown := false
+    static capsUsed := false     ; F13 期间是否触发过非键盘热键 (如滚轮), 防止松手误切大小写
     static altHeld  := false     ; F13 期间 Alt 的唯一真相来源 (OS 层已被吞掉)
     static ctrlHeld := false
     static clickInterval := 0
     static lastG := 0
+    static awake := false
+    static wmi   := ""
+    static lastKillPid  := 0
+    static lastKillTick := 0
+
+    static ProtectedProcesses := Map(
+        "explorer.exe", true,
+        "dwm.exe", true,
+        "csrss.exe", true,
+        "winlogon.exe", true,
+        "lsass.exe", true,
+        "services.exe", true,
+        "smss.exe", true,
+        "svchost.exe", true,
+        "searchhost.exe", true,
+        "startmenuexperiencehost.exe", true,
+        "shellexperiencehost.exe", true,
+        "lockapp.exe", true
+    )
 
     static Start() {
         this.clickInterval := Config.Nav.clickInterval
@@ -72,6 +100,20 @@ class Nav {
         Hotkey "y", (*) => Send("^c")
         Hotkey "p", (*) => Send("^v")
 
+        ; 窗口 & 系统
+        Hotkey "t",         (*) => this.ToggleAlwaysOnTop()
+        Hotkey "WheelUp",   (*) => this.AdjustAlpha(Config.Nav.alphaStep)
+        Hotkey "WheelDown", (*) => this.AdjustAlpha(-Config.Nav.alphaStep)
+        Hotkey "MButton",   (*) => this.ResetAlpha()
+        Hotkey ";",         (*) => this.AdjustBrightness(-Config.Nav.brightnessStep)
+        Hotkey "'",         (*) => this.AdjustBrightness(Config.Nav.brightnessStep)
+        Hotkey "[",         (*) => this.AdjustVolume(-Config.Nav.volumeStep)
+        Hotkey "]",         (*) => this.AdjustVolume(Config.Nav.volumeStep)
+        Hotkey "s",         (*) => this.ScreenClip()
+        Hotkey "q",         (*) => this.ToggleMicMute()
+        Hotkey "a",         (*) => this.ToggleAwake()
+        Hotkey "x",         (*) => this.KillActiveWindow()
+
         HotIf()
 
         ; --- Ctrl 自跟踪 (Ctrl 无菜单副作用, 保持 ~ 放行) ---
@@ -88,10 +130,11 @@ class Nav {
 
     static HoldF13() {
         this.capsDown := true
+        this.capsUsed := false
         KeyWait "F13"
         this.capsDown := false
         this.altHeld  := false        ; 松开 F13 时清账, 避免状态残留
-        if (A_PriorKey = "F13")
+        if (A_PriorKey = "F13" && !this.capsUsed)
             SetCapsLockState(GetKeyState("CapsLock", "T") ? "Off" : "On")
     }
 
@@ -114,6 +157,19 @@ class Nav {
     }
 
     static Move(key) {
+        ; 命令面板激活且非输入法组合态时, 大写+j/k 直接驱动面板列表上下选行
+        ; (AHK 钩子热键不会捕获本脚本自己 SendInput 发出的 {Up}/{Down}, 因此在这里直连)
+        if Palette.IsNavReady() {
+            if (key = "Down") {
+                Palette.MoveSelection(1)
+                return
+            }
+            if (key = "Up") {
+                Palette.MoveSelection(-1)
+                return
+            }
+        }
+
         ; Alt 已被吞, OS 层读不到, altHeld 就是唯一依据。
         ; Ctrl 是放行的, 直接读实时状态最准 (ctrlHeld 仅作兜底)。
         alt  := this.altHeld
@@ -124,11 +180,16 @@ class Nav {
         SendInput mods "{" key "}"
     }
 
-    ; g = 到文末, gg (双击) = 到文首; 配合 Alt 则为选中
+    ; g = 到文末, gg (双击) = 到文首; 配合 Alt 则为选中; 命令面板内跳转列表末/首行
     static MoveG() {
-        alt := this.altHeld
         dbl := (A_TickCount - this.lastG < Config.Nav.doubleTapMs)
         this.lastG := A_TickCount
+        if Palette.IsNavReady() {
+            if (Palette.items.Length > 0)
+                Palette.SetSelected(dbl ? 1 : Palette.items.Length)
+            return
+        }
+        alt := this.altHeld
         SendInput (alt ? "+" : "") (dbl ? "^{Home}" : "^{End}")
     }
 
@@ -148,5 +209,295 @@ class Nav {
         res := InputBox("", "鼠标点击间隔(ms)", "w210 h120", this.clickInterval)
         if (res.Result = "OK" && IsNumber(res.Value) && res.Value > 9)
             this.clickInterval := res.Value + 0
+    }
+
+    static IsProtectedWindow(hwnd) {
+        cls := WinGetClass(hwnd)
+        return (cls = "Progman" || cls = "WorkerW"
+             || cls = "Shell_TrayWnd" || cls = "Shell_SecondaryTrayWnd")
+    }
+
+    ; 置顶 / 取消置顶当前活动窗口
+    static ToggleAlwaysOnTop() {
+        hwnd := WinExist("A")
+        if !hwnd
+            return
+        try {
+            if this.IsProtectedWindow(hwnd)
+                return
+            WinSetAlwaysOnTop(-1, hwnd)
+            isTop := (WinGetExStyle(hwnd) & 0x8) != 0
+            title := WinGetTitle(hwnd)
+            if (StrLen(title) > 40)
+                title := SubStr(title, 1, 40) "..."
+            label := isTop ? "已置顶" : "已取消置顶"
+            accent := isTop ? "39C5BB" : "94A3B8"
+            ShowTip(title != "" ? label ": " title : label, 1500, accent)
+        } catch as e {
+            ShowTip("置顶切换失败: " e.Message, 2000)
+        }
+    }
+
+    ; 调节当前活动窗口透明度 (滚动滚轮)
+    static AdjustAlpha(delta) {
+        this.capsUsed := true
+        hwnd := WinExist("A")
+        if !hwnd
+            return
+        try {
+            if this.IsProtectedWindow(hwnd)
+                return
+            cur := WinGetTransparent(hwnd)
+            cur := (cur = "") ? 255 : cur
+            next := Min(255, Max(Config.Nav.minAlpha, cur + delta))
+            if (next >= 255) {
+                WinSetTransparent("Off", hwnd)
+                ShowMeter("透明度", 100, "38BDF8", 1000)
+            } else {
+                WinSetTransparent(next, hwnd)
+                ShowMeter("透明度", Round(next * 100 / 255), "38BDF8", 1000)
+            }
+        } catch as e {
+            ShowTip("透明度调节失败: " e.Message, 1500)
+        }
+    }
+
+    ; 还原当前活动窗口透明度为 100%
+    static ResetAlpha() {
+        this.capsUsed := true
+        hwnd := WinExist("A")
+        if !hwnd
+            return
+        try {
+            if this.IsProtectedWindow(hwnd)
+                return
+            WinSetTransparent("Off", hwnd)
+            ShowMeter("透明度", 100, "38BDF8", 1000)
+        } catch as e {
+            ShowTip("透明度还原失败: " e.Message, 1500)
+        }
+    }
+
+    ; 调节屏幕亮度: 优先对鼠标所在屏尝试 DDC/CI (外接屏), 失败则回落 WMI (笔记本内置屏)
+    static AdjustBrightness(delta) {
+        if this.AdjustBrightnessDDC(delta, &pct) {
+            ShowMeter("亮度", pct, "FFD166", 1000)
+            return
+        }
+        if this.AdjustBrightnessWMI(delta, &pct) {
+            ShowMeter("亮度", pct, "FFD166", 1000)
+            return
+        }
+        ShowTip("当前屏幕不支持调节亮度", 1500, "FF4D4F")
+    }
+
+    static AdjustBrightnessDDC(delta, &pctOut) {
+        pctOut := 0
+        pt := Buffer(8, 0)
+        DllCall("user32\GetCursorPos", "Ptr", pt)
+        hMon := DllCall("user32\MonitorFromPoint", "Int64", NumGet(pt, 0, "Int64"), "UInt", 2, "Ptr")
+        if !hMon
+            return false
+
+        cnt := 0
+        if (!DllCall("dxva2\GetNumberOfPhysicalMonitorsFromHMONITOR", "Ptr", hMon, "UInt*", &cnt) || cnt = 0)
+            return false
+
+        buf := Buffer((A_PtrSize + 256) * cnt, 0)
+        if !DllCall("dxva2\GetPhysicalMonitorsFromHMONITOR", "Ptr", hMon, "UInt", cnt, "Ptr", buf)
+            return false
+
+        ok := false
+        try {
+            hPhys := NumGet(buf, 0, "Ptr")
+            mn := 0, cur := 0, mx := 0
+            if DllCall("dxva2\GetMonitorBrightness", "Ptr", hPhys, "UInt*", &mn, "UInt*", &cur, "UInt*", &mx) {
+                step := Max(1, Round((mx - mn) * Abs(delta) / 100))
+                next := Min(mx, Max(mn, cur + (delta > 0 ? step : -step)))
+                if DllCall("dxva2\SetMonitorBrightness", "Ptr", hPhys, "UInt", next) {
+                    pctOut := (mx > mn) ? Round((next - mn) * 100 / (mx - mn)) : next
+                    ok := true
+                }
+            }
+        } finally {
+            DllCall("dxva2\DestroyPhysicalMonitors", "UInt", cnt, "Ptr", buf)
+        }
+        return ok
+    }
+
+    static AdjustBrightnessWMI(delta, &pctOut) {
+        pctOut := 0
+        try {
+            if !IsObject(this.wmi)
+                this.wmi := ComObjGet("winmgmts:\\.\root\wmi")
+
+            cur := -1
+            for item in this.wmi.ExecQuery("SELECT CurrentBrightness FROM WmiMonitorBrightness") {
+                cur := item.CurrentBrightness
+                break
+            }
+            if (cur < 0)
+                return false
+
+            next := Min(100, Max(0, cur + delta))
+            for m in this.wmi.ExecQuery("SELECT * FROM WmiMonitorBrightnessMethods") {
+                m.WmiSetBrightness(0, next)
+                pctOut := next
+                return true
+            }
+        } catch {
+            this.wmi := ""
+        }
+        return false
+    }
+
+    ; 调节系统主音量 (调高时若处于静音状态则自动取消静音)
+    static AdjustVolume(delta) {
+        try {
+            cur  := Round(SoundGetVolume())
+            next := Min(100, Max(0, cur + delta))
+            SoundSetVolume(next)
+            if (delta > 0 && SoundGetMute())
+                SoundSetMute(0)
+            muted := SoundGetMute()
+            ShowMeter(muted ? "音量 (静音)" : "音量", next, muted ? "FF4D4F" : "39C5BB", 1000)
+        } catch as e {
+            ShowTip("音量调节失败: " e.Message, 1500)
+        }
+    }
+
+    ; 调起 Windows 自带截图工具 (经 explorer.exe 启动, 避免提权脚本拉起 UWP 协议受限, 也不碰修饰键)
+    static ScreenClip() {
+        try {
+            Run('explorer.exe "ms-screenclip:"')
+        } catch {
+            Send("#+s")
+        }
+    }
+
+    ; 切换默认麦克风静音 (通过 Core Audio COM 同时操作 Console 与 Communications 端点)
+    static ToggleMicMute() {
+        static CLSID_MMDeviceEnumerator := "{BCDE0395-E52F-467C-8E3D-C4579291692E}"
+        static IID_IMMDeviceEnumerator  := "{A95664D2-9614-4F35-A746-DE8DB63617E6}"
+        static IID_IAudioEndpointVolume := "{5CDF2C82-841E-4546-9722-0CF74078229A}"
+
+        try {
+            mmEnum := ComObject(CLSID_MMDeviceEnumerator, IID_IMMDeviceEnumerator)
+            guid := Buffer(16)
+            DllCall("ole32\CLSIDFromString", "WStr", IID_IAudioEndpointVolume, "Ptr", guid)
+
+            epvConsole := this.GetCaptureEndpointVolume(mmEnum, 0, guid)
+            if !epvConsole {
+                ShowTip("未找到默认麦克风设备", 1800)
+                return
+            }
+
+            muted := 0
+            ComCall(15, epvConsole, "Int*", &muted)          ; IAudioEndpointVolume::GetMute
+            newState := muted ? 0 : 1
+            ComCall(14, epvConsole, "Int", newState, "Ptr", 0) ; IAudioEndpointVolume::SetMute
+
+            ; 同步静音默认通信麦克风 (蓝牙耳机/会议场景下可能与 Console 端点不同)
+            try {
+                if (epvComm := this.GetCaptureEndpointVolume(mmEnum, 2, guid))
+                    ComCall(14, epvComm, "Int", newState, "Ptr", 0)
+            }
+
+            Indicator.SetStatus("mic", newState != 0)
+            ShowTip(newState ? Indicator.BadgeEmoji("mic") " 麦克风: 已静音" : "麦克风: 已开启"
+                  , 1500, newState ? Indicator.BadgeColor("mic") : "39C5BB")
+        } catch as e {
+            ShowTip("麦克风静音切换失败: " e.Message, 2000)
+        }
+    }
+
+    ; 读取默认麦克风静音态: 1=静音, 0=未静音, -1=无设备/失败 (供 Indicator 定期同步硬件 F4)
+    static GetMicMuted() {
+        static CLSID_MMDeviceEnumerator := "{BCDE0395-E52F-467C-8E3D-C4579291692E}"
+        static IID_IMMDeviceEnumerator  := "{A95664D2-9614-4F35-A746-DE8DB63617E6}"
+        static IID_IAudioEndpointVolume := "{5CDF2C82-841E-4546-9722-0CF74078229A}"
+        try {
+            mmEnum := ComObject(CLSID_MMDeviceEnumerator, IID_IMMDeviceEnumerator)
+            guid := Buffer(16)
+            DllCall("ole32\CLSIDFromString", "WStr", IID_IAudioEndpointVolume, "Ptr", guid)
+            epv := this.GetCaptureEndpointVolume(mmEnum, 0, guid)
+            if !epv
+                return -1
+            muted := 0
+            ComCall(15, epv, "Int*", &muted)
+            return muted ? 1 : 0
+        }
+        return -1
+    }
+
+    static GetCaptureEndpointVolume(mmEnum, role, guid) {
+        dev := 0
+        ; IMMDeviceEnumerator::GetDefaultAudioEndpoint (eCapture=1)
+        if (ComCall(4, mmEnum, "UInt", 1, "UInt", role, "Ptr*", &dev) != 0 || !dev)
+            return ""
+        devObj := ComValue(13, dev)
+        epv := 0
+        ; IMMDevice::Activate (CLSCTX_ALL=23)
+        if (ComCall(3, devObj, "Ptr", guid, "UInt", 23, "Ptr", 0, "Ptr*", &epv) != 0 || !epv)
+            return ""
+        return ComValue(13, epv)
+    }
+
+    ; 防休眠开关 (保持系统唤醒 + 屏幕常亮)
+    static ToggleAwake() {
+        ; ES_CONTINUOUS=0x80000000, ES_SYSTEM_REQUIRED=0x1, ES_DISPLAY_REQUIRED=0x2
+        this.awake := !this.awake
+        flags := this.awake ? 0x80000003 : 0x80000000
+        res := DllCall("kernel32\SetThreadExecutionState", "UInt", flags, "UInt")
+        if !res {
+            this.awake := !this.awake
+            ShowTip("防休眠切换失败", 1500)
+            return
+        }
+        Indicator.SetStatus("awake", this.awake)
+        ShowTip(this.awake ? Indicator.BadgeEmoji("awake") " 防休眠: 已开启 (保持亮屏)" : "防休眠: 已关闭"
+              , 1800, this.awake ? Indicator.BadgeColor("awake") : "94A3B8")
+    }
+
+    ; 双击强杀当前活动窗口进程 (兼容 DWM 卡死"未响应"幽灵窗口)
+    static KillActiveWindow() {
+        hwnd := WinExist("A")
+        if !hwnd
+            return
+        try {
+            ; 窗口卡死 >5 秒时 DWM 会接管为 Ghost 窗口, 需还原真实的未响应窗口句柄
+            realHwnd := DllCall("user32\HungWindowFromGhostWindow", "Ptr", hwnd, "Ptr")
+            if realHwnd
+                hwnd := realHwnd
+
+            if this.IsProtectedWindow(hwnd)
+                return
+
+            pid := WinGetPID(hwnd)
+            exe := WinGetProcessName(hwnd)
+            if !pid
+                return
+
+            selfPid := DllCall("kernel32\GetCurrentProcessId", "UInt")
+            if (pid = selfPid || this.ProtectedProcesses.Has(StrLower(exe))) {
+                ShowTip("受保护进程，拒绝强杀: " exe, 1800)
+                return
+            }
+
+            now := A_TickCount
+            if (this.lastKillPid = pid && (now - this.lastKillTick) <= Config.Nav.killConfirmMs) {
+                this.lastKillPid  := 0
+                this.lastKillTick := 0
+                if !ProcessClose(pid)
+                    RunWait('taskkill /F /PID ' pid, , "Hide")
+                ShowTip("已强杀: " exe " (PID " pid ")", 1800)
+            } else {
+                this.lastKillPid  := pid
+                this.lastKillTick := now
+                ShowTip("再按一次强杀: " exe " (PID " pid ")", Config.Nav.killConfirmMs)
+            }
+        } catch as e {
+            ShowTip("强杀失败: " e.Message, 2000)
+        }
     }
 }

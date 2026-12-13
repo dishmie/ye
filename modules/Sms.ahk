@@ -22,12 +22,13 @@ class Sms {
 
     static Toggle() {
         this.listening := !this.listening
+        Indicator.SetStatus("sms", this.listening)
         if (this.listening) {
-            ShowTip("短信监听已开启，监控中...")
+            ShowTip(Indicator.BadgeEmoji("sms") " 短信监听已开启，监控中...", 2000, Indicator.BadgeColor("sms"))
             SetTimer this.timer, Config.Sms.interval
         } else {
             SetTimer this.timer, 0
-            ShowTip("短信监听已关闭")
+            ShowTip("短信监听已关闭", 1500, "94A3B8")
         }
     }
 

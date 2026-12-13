@@ -8,14 +8,20 @@
 ye.ahk              入口：提权 → 加载模块 → 按开关启动
 config.ahk          模块开关 + 全部可调参数
 lib/
-  Util.ahk          跨模块共用函数
-  Gdip.ahk          最小化 GDI+ 封装（抗锯齿绘制）
+  Util.ahk          跨模块共用函数（ShowTip / ShowMeter 自动走现代 OSD）
+  Gdip.ahk          轻量级 GDI+ 预乘 Alpha 绘图封装
+  Osd.ahk           现代 GDI+ 悬浮提示与进度条 OSD（替代原生 ToolTip）
 modules/
-  Indicator.ahk     右下角模式指示灯，同时是 Life/Work 状态源
+  Indicator.ahk     右下角模式指示灯（Life/Work）+ 实时状态徽章（默认 emoji，支持自定义 .ico/.png）
   Nav.ahk           F13 导航块（hjkl 移动 / Alt 选中 / 鼠标宏）
   AppSwitch.ahk     Win+2/3 按模式切换程序
   Sms.ahk           短信验证码监听（依赖 adb）
   RegexGen.ahk      正则生成器
+  PortCheck.ahk     端口占用查询（端口/进程详情 + 一键强杀）
+  ShutdownTimer.ahk 定时关机 / 重启弹窗（大写键+F4）
+  SnipOcr.ahk       框选贴图（轻量 Snipaste）+ 离线 WinRT OCR 取字（大写键+F1 / O）
+  Layout.ahk        工作区窗口布局快照（对接 Life/Work 自动换场）+ 单窗精准分屏
+  Palette.ahk       个人命令面板（模糊搜全部功能 / 计算器 / 时间戳 / Base64 & URL）
   Basic.ahk         零散基础热键
 _backup_v1/         v1 版本存档，不再维护
 ```
@@ -59,6 +65,7 @@ static Modules := Map(
 | `Ctrl+Alt+F9` | 手动抓取短信验证码 |
 | `Ctrl+Shift+F9` | 开 / 关短信监听 |
 | `Alt+Shift+R` | 正则生成器 |
+| `Alt+Shift+P` | 端口占用查询（查进程/命令行 + 一键强杀） |
 | `Ctrl+Shift+N` | 新建 Hugo 博文 |
 | `Alt+滚轮` | 横向滚动（跨 Barrier 也正常） |
 
@@ -79,11 +86,29 @@ static Modules := Map(
 | `r` | 鼠标归中 |
 | `.` / `i` | 插入日期 / 时间 |
 | `y` / `p` | 复制 / 粘贴 |
+| `t` | 置顶 / 取消置顶当前窗口 |
+| `滚轮` / `中键` | 调节当前窗口透明度 / 还原 100% |
+| `;` / `'` | 降低 / 提高屏幕亮度（内置屏 WMI + 外接屏 DDC/CI） |
+| `[` / `]` | 降低 / 提高系统音量 |
+| `s` | Windows 自带截图（`Win+Shift+S`） |
+| `F1` | 框选贴图（拖拽/滚轮缩放/`Ctrl+滚轮`透明/`O` 识别/`Ctrl+C` 复制/双击或右键关闭） |
+| `o` | 框选离线 OCR 取字（2x 放大 + 原生 WinRT OCR + 中文空格清洗） |
+| `q` | 切换麦克风静音 |
+| `a` | 切换防休眠（保持亮屏） |
+| `x` | 双击强杀当前窗口进程（支持卡死未响应窗口） |
+| `F4` | 定时关机 / 重启弹窗（倒计时 `y/m/w/d/h/min/s` 或指定时间 `yy/mm/dd hh:mm:ss`） |
+| `Space` | 个人命令面板（模糊搜命令 / `sfl`/`sfw`/`cdl`/`cdw` 布局快切 / `=` 算式 / `ts` 时间戳 / `b64` & `url`） |
 
-## 添加模块
+## 添加模块 / 新工具维护规范
 
 1. `modules/` 下新建类，暴露 `static Start()`
 2. `ye.ahk` 的 `#Include` 和 `Registry` 各加一行
 3. `config.ahk` 的 `Modules` 加开关
+4. **同步登记到命令面板（`大写键 + Space`）**：在 `modules/Palette.ahk` 的 `InitCommands()` 数组里追加一条入口，保证所有新功能都能被模糊搜索和热键速查覆盖：
 
-模块启动失败不会影响其他模块，会汇总成一条提示。
+```ahk
+{ title: "功能显示名", desc: "一句话说明", hotkey: "对应热键", kw: "英文/拼音检索词", needPrev: false, run: () => MyMod.Open() }
+```
+
+- `needPrev: true`：仅当该命令作用于**呼出面板前的活动窗口**（如置顶、改透明、截图、读选区）时设为 `true`，面板关闭后会自动切回原窗口再执行。
+- 模块启动失败不会影响其他模块，会汇总成一条提示。

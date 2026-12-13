@@ -2,10 +2,27 @@
 ; lib/Util.ahk - 跨模块共用的小工具
 ; ==============================================================================
 
-; 统一的 ToolTip 提示 (自动消失)
-ShowTip(text, duration := 2000) {
+; 统一提示 (优先走现代 GDI+ 浮层 Osd, 禁开或异常时自动回退原生 ToolTip)
+ShowTip(text, duration := 2000, accentHex := "") {
+    if Config.Osd.enabled {
+        try {
+            Osd.ShowText(text, duration, accentHex)
+            return
+        }
+    }
     ToolTip text
     SetTimer () => ToolTip(), -duration
+}
+
+; 进度条浮层 (亮度 / 音量 / 透明度)
+ShowMeter(label, pct, accentHex := "", duration := 1100) {
+    if Config.Osd.enabled {
+        try {
+            Osd.ShowMeter(label, pct, accentHex, duration)
+            return
+        }
+    }
+    ShowTip(label ": " Round(pct) "%", duration)
 }
 
 ; 两点间距离

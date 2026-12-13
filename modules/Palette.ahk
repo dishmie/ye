@@ -1,0 +1,1036 @@
+; ==============================================================================
+; modules/Palette.ahk - 个人命令面板 (Win11 PowerToys Run 浅色 Fluent 风格)
+;
+; 热键:
+;   大写键(F13)+Space    打开 / 关闭命令面板
+;
+; 能力:
+;   1. 模糊搜索并执行 ye 全部模块功能, 兼作热键速查表 (输入 ? 看全部)
+;   2. 实时行内计算器:  =1920*0.75+32  /  2**10  /  sqrt(144)  /  0xff+1
+;   3. Unix 时间戳互转: ts  /  ts 1700000000  /  ts 2026-12-13 21:00:00
+;   4. 剪贴板/文本编解码: b64 / b64d / url / urld (留空参数自动读剪贴板)
+;
+; 导航:
+;   大写+j/k/g/gg 或 ↑/↓ 或 Ctrl+J/K 或滚轮   上下选行 (中文输入法组合态自动放行)
+;   大写+h/l/0/4                              移动搜索框光标
+;   Enter / 双击行                            执行命令或复制结果
+;   Esc / 失焦                                关闭
+; ==============================================================================
+
+class Palette {
+    static gui          := ""
+    static edSearch     := ""
+    static canvas       := ""      ; 全窗体 GDI+ 双缓冲画布 (物理像素 1:1 抗锯齿)
+    static prevHwnd     := 0
+    static items        := []      ; 当前展示的行对象列表
+    static selIdx       := 0       ; 当前选中行 (1-based)
+    static hoverIdx     := 0       ; 当前鼠标悬停行 (1-based)
+    static scrollTop    := 1       ; 视口首行索引 (1-based)
+    static maxVisible   := 5       ; 最多同时显示 5 条紧凑双行卡片
+    static commands     := []
+    static imeComposing := false
+
+    ; 物理像素布局缓存 (每次 Open 按当前 DPI 计算)
+    static dpiScale := 1.0
+    static winW := 0, winH := 0, winX := 0, winY := 0
+    static padX := 0, padY := 0, searchH := 0, listTop := 0, rowH := 0, footerH := 0
+
+    static msgHandlers := Map()
+
+    static Start() {
+        Gdip.Startup()
+        this.InitCommands()
+        this.msgHandlers := Map(
+            0x0006, ObjBindMethod(this, "OnActivate"),
+            0x000F, ObjBindMethod(this, "OnPaint"),
+            0x0014, ObjBindMethod(this, "OnEraseBkgnd"),
+            0x010D, ObjBindMethod(this, "OnImeStart"),
+            0x010E, ObjBindMethod(this, "OnImeEnd"),
+            0x0200, ObjBindMethod(this, "OnMouseMove"),
+            0x0201, ObjBindMethod(this, "OnLButtonDown"),
+            0x0203, ObjBindMethod(this, "OnLButtonDblClk"),
+            0x020A, ObjBindMethod(this, "OnMouseWheel")
+        )
+
+        HotIf (*) => Nav.capsDown
+        Hotkey "Space", (*) => this.Toggle()
+        HotIf()
+
+        ; 仅当命令面板激活且输入法未处于组合态时才接管导航与回车
+        HotIf (*) => Palette.IsNavReady()
+        Hotkey "Down",        (*) => this.MoveSelection(1)
+        Hotkey "Up",          (*) => this.MoveSelection(-1)
+        Hotkey "^j",          (*) => this.MoveSelection(1)
+        Hotkey "^k",          (*) => this.MoveSelection(-1)
+        Hotkey "^n",          (*) => this.MoveSelection(1)
+        Hotkey "^p",          (*) => this.MoveSelection(-1)
+        Hotkey "Enter",       (*) => this.RunSelected()
+        Hotkey "NumpadEnter", (*) => this.RunSelected()
+        HotIf()
+    }
+
+    static InitCommands() {
+        this.commands := [
+            { icon: "◐", color: "39C5BB", title: "切换 Life / Work 模式",   desc: "切换右下角指示灯、Win+2/3 与同名布局", hotkey: "Ctrl+Alt+F11", kw: "mode life work indicator qiehuan moshi",       needPrev: false, run: () => Indicator.Toggle() },
+            { icon: "🌿", color: "39C5BB", title: "切换到 Life 模式与布局",  desc: "切换为 Life 模式并一键恢复 life 布局", hotkey: "cdl",          kw: "cdl life mode layout qiehuan",                 needPrev: false, run: () => Indicator.SetMode("life", true) },
+            { icon: "🔥", color: "FF6B35", title: "切换到 Work 模式与布局",  desc: "切换为 Work 模式并一键恢复 work 布局", hotkey: "cdw",          kw: "cdw work mode layout qiehuan",                 needPrev: false, run: () => Indicator.SetMode("work", true) },
+            { icon: "💾", color: "39C5BB", title: "保存当前布局为 Life",     desc: "将当前所有可见窗口直接保存为 life 布局", hotkey: "sfl",        kw: "sfl save life layout baocun buju",             needPrev: false, run: () => Layout.Save("life") },
+            { icon: "💾", color: "FF6B35", title: "保存当前布局为 Work",     desc: "将当前所有可见窗口直接保存为 work 布局", hotkey: "sfw",        kw: "sfw save work layout baocun buju",             needPrev: false, run: () => Layout.Save("work") },
+            { icon: "▦", color: "0D9488", title: "工作区窗口布局管理",      desc: "管理、预览、恢复或删除已保存的桌面布局", hotkey: "Layout",      kw: "layout workspace window buju paiban chuangkou", needPrev: false, run: () => Layout.OpenManager() },
+            { icon: "💾", color: "2563EB", title: "保存当前桌面布局快照",    desc: "自定义名称记录所有可见窗口的位置与状态", hotkey: "Save",       kw: "layout save snapshot baocun buju kuaizhao",     needPrev: false, run: () => Layout.SavePrompt() },
+            { icon: "◧", color: "0284C7", title: "窗口贴靠: 左半屏",        desc: "将上一个活动窗口精准对齐到左半屏",     hotkey: "Left 50%",    kw: "snap left half fenping zuobanping buju",        needPrev: true,  run: () => Layout.SnapActive(0, 0, 0.5, 1, "左半屏") },
+            { icon: "◨", color: "0284C7", title: "窗口贴靠: 右半屏",        desc: "将上一个活动窗口精准对齐到右半屏",     hotkey: "Right 50%",   kw: "snap right half fenping youbanping buju",       needPrev: true,  run: () => Layout.SnapActive(0.5, 0, 0.5, 1, "右半屏") },
+            { icon: "▣", color: "0284C7", title: "窗口贴靠: 居中大窗",      desc: "将上一个活动窗口居中并设为 76%×84%",   hotkey: "Center",      kw: "snap center juzhong fenping buju",              needPrev: true,  run: () => Layout.SnapActive(0.12, 0.08, 0.76, 0.84, "居中大窗") },
+            { icon: "❐", color: "0284C7", title: "窗口最大化 / 还原",       desc: "切换上一个活动窗口的最大化状态",       hotkey: "Max",         kw: "maximize restore zuidahua huanyuan chuangkou",  needPrev: true,  run: () => Layout.ToggleMaximizeActive() },
+            { icon: "⇄", color: "0284C7", title: "窗口移到下一块显示器",    desc: "保持相对比例跨屏移动上一个活动窗口",   hotkey: "Next Mon",    kw: "monitor screen next kuaping xianshiqi",         needPrev: true,  run: () => Layout.MoveActiveToNextMonitor() },
+            { icon: "⚡", color: "2563EB", title: "端口占用查询",            desc: "查端口/进程详情与命令行，支持一键强杀", hotkey: "Alt+Shift+P",   kw: "port netstat pid kill duankou",                needPrev: false, run: () => PortCheck.Open() },
+            { icon: "⏰", color: "7C3AED", title: "定时关机 / 重启",         desc: "支持倒计时 (30min) 与指定时间 (23:30)", hotkey: "大写+F4",       kw: "shutdown reboot timer guanji chongqi dingshi", needPrev: false, run: () => ShutdownTimer.Open() },
+            { icon: "⏹", color: "EF4444", title: "取消定时关机",            desc: "执行 shutdown -a 撤销计划任务",       hotkey: "shutdown -a",   kw: "shutdown cancel abort quxiao guanji",          needPrev: false, run: () => ShutdownTimer.CancelTask() },
+            { icon: "✂", color: "0D9488", title: "框选贴图 (Pin 置顶)",     desc: "框选屏幕区域钉成可缩放置顶悬浮窗",    hotkey: "大写+F1",       kw: "pin snipaste tietu jietu clip f1",             needPrev: false, run: () => SnipOcr.BeginSelect("pin") },
+            { icon: "🔍", color: "D97706", title: "框选离线 OCR 取字",       desc: "原生 WinRT OCR 识别中英文进剪贴板",   hotkey: "大写+O",        kw: "ocr text shibie quzi wenzi",                   needPrev: false, run: () => SnipOcr.BeginSelect("ocr") },
+            { icon: "⌫", color: "64748B", title: "关闭全部屏幕贴图",        desc: "一键清除所有置顶贴图悬浮窗",          hotkey: "",              kw: "pin close clear tietu guanbi",                 needPrev: false, run: () => SnipOcr.CloseAllPins() },
+            { icon: ".*", color: "4F46E5", title: "正则生成器",              desc: "批量词生成 AND / OR 正则并复制",      hotkey: "Alt+Shift+R",   kw: "regex zhengze shengcheng",                     needPrev: false, run: () => RegexGen.Open() },
+            { icon: "📌", color: "0EA5E9", title: "窗口置顶 / 取消置顶",     desc: "切换上一个活动窗口 AlwaysOnTop",      hotkey: "大写+T",        kw: "top topmost pin zhiding chuangkou",            needPrev: true,  run: () => Nav.ToggleAlwaysOnTop() },
+            { icon: "◈", color: "0284C7", title: "还原窗口透明度 (100%)",   desc: "清除上一个活动窗口透明效果",          hotkey: "大写+中键",     kw: "alpha opacity transparent touming",            needPrev: true,  run: () => Nav.ResetAlpha() },
+            { icon: "🔇", color: "EF4444", title: "切换麦克风静音",          desc: "静音 / 开启系统默认录音与通信麦",     hotkey: "大写+Q",        kw: "mic mute audio maikefeng jingyin",             needPrev: false, run: () => Nav.ToggleMicMute() },
+            { icon: "☕", color: "D97706", title: "切换防休眠 (保持亮屏)",   desc: "阻止系统休眠与自动息屏",              hotkey: "大写+A",        kw: "awake caffeine sleep fangxiumian liangping",   needPrev: false, run: () => Nav.ToggleAwake() },
+            { icon: "📷", color: "2563EB", title: "Windows 自带截图",        desc: "拉起系统截图工具 (ms-screenclip)",    hotkey: "大写+S",        kw: "screenshot snip clip jietu",                   needPrev: true,  run: () => Nav.ScreenClip() },
+            { icon: "💬", color: "0284C7", title: "手动抓取短信验证码",      desc: "通过 adb 读取手机最新短信验证码",     hotkey: "Ctrl+Alt+F9",   kw: "sms otp adb duanxin yanzhengma",               needPrev: false, run: () => Sms.Fetch(true) },
+            { icon: "📡", color: "0284C7", title: "开 / 关短信验证码监听",   desc: "后台定时轮询手机验证码",              hotkey: "Ctrl+Shift+F9", kw: "sms listen watch duanxin jianting",            needPrev: false, run: () => Sms.Toggle() },
+            { icon: "✍", color: "059669", title: "新建 Hugo 博文",          desc: "在博客目录执行 hugo new posts/...",   hotkey: "Ctrl+Shift+N",  kw: "hugo blog post bowen xinjian",                 needPrev: false, run: () => Basic.NewHugoPost() },
+            { icon: "{}", color: "6366F1", title: "修复剪贴板代码块",        desc: "剥离外层表格/引用包装并粘贴",         hotkey: "Ctrl+Alt+F7",   kw: "code block markdown xiufu daimakuai",          needPrev: true,  run: () => Basic.FixCodeBlock() },
+            { icon: "📶", color: "EA580C", title: "重置 AX211 网卡",         desc: "提权运行 fix_wifi.bat 修复网络",      hotkey: "Ctrl+Shift+F8", kw: "wifi network reset wangluo wangka",            needPrev: false, run: () => Basic.FixWifi() },
+            { icon: "🖱", color: "64748B", title: "设置鼠标连点间隔",        desc: "修改 大写+V 连点毫秒间隔",            hotkey: "大写+M",        kw: "click autoclick interval liandian",            needPrev: false, run: () => Nav.SetClickInterval() },
+            { icon: "📅", color: "0D9488", title: "复制今日日期",            desc: "复制 YYYY/MM/DD 到剪贴板",            hotkey: "大写+.",        kw: "date today riqi jintian",                      needPrev: false, run: () => this.CopyVal(A_YYYY "/" A_MM "/" A_DD, "已复制日期") },
+            { icon: "🕒", color: "0D9488", title: "复制当前时间",            desc: "复制 HH:MM:SS 到剪贴板",              hotkey: "大写+I",        kw: "time now shijian",                             needPrev: false, run: () => this.CopyVal(A_Hour ":" A_Min ":" A_Sec, "已复制时间") },
+            { icon: "⚙", color: "475569", title: "打开 config.ahk",         desc: "编辑 ye 模块开关与配置参数",          hotkey: "",              kw: "config settings peizhi",                       needPrev: false, run: () => Run(A_ScriptDir "\config.ahk") },
+            { icon: "📁", color: "D97706", title: "打开 ye 脚本目录",        desc: "在资源管理器中打开项目文件夹",        hotkey: "",              kw: "folder dir explorer mulu wenjianjia",          needPrev: false, run: () => Run('explorer.exe "' A_ScriptDir '"') },
+            { icon: "↻", color: "0D9488", title: "重载 ye 脚本",            desc: "重新加载所有模块与配置",              hotkey: "Ctrl+Alt+R",    kw: "reload restart chongzai",                      needPrev: false, run: () => Reload() }
+        ]
+    }
+
+    static Toggle() {
+        if IsObject(this.gui)
+            this.Close()
+        else
+            this.Open()
+    }
+
+    static Open() {
+        this.Close()
+        Gdip.Startup()
+        this.prevHwnd := WinExist("A")
+
+        s := A_ScreenDPI / 96.0
+        this.dpiScale := s
+        this.padX     := Round(14 * s)
+        this.padY     := Round(14 * s)
+        this.searchH  := Round(48 * s)
+        this.listTop  := this.padY + this.searchH + Round(10 * s)
+        this.rowH     := Round(52 * s)
+        this.footerH  := Round(28 * s)
+        this.winW     := Round(680 * s)
+
+        ; 按最大可见 7 行的高度算正中基准 Y, 后续列表动态伸缩时搜索框顶部位置纹丝不动
+        maxH := this.CalcWinHeight(this.maxVisible)
+        MonitorGetWorkArea(, &waL, &waT, &waR, &waB)
+        this.winX := waL + ((waR - waL - this.winW) // 2)
+        this.winY := waT + ((waB - waT - maxH) // 2)
+        this.winH := maxH
+
+        ; -DPIScale: 窗口坐标与 GDI+ 物理画布 1:1 精确对齐, 高 DPI 下零模糊零偏移
+        g := Gui("-Caption +AlwaysOnTop +ToolWindow -DPIScale +Border", "ye Command Palette")
+        g.BackColor := "FAFAFA"
+        g.MarginX := 0
+        g.MarginY := 0
+
+        ; 搜索框内嵌在 GDI+ 绘制的圆角白色搜索条内 (左侧留给矢量放大镜图标)
+        g.SetFont("s14", "Microsoft YaHei")
+        edX := this.padX + Round(42 * s)
+        edY := this.padY + Round(10 * s)
+        edW := this.winW - edX - this.padX - Round(14 * s)
+        edH := this.searchH - Round(20 * s)
+        ed  := g.Add("Edit", "x" edX " y" edY " w" edW " h" edH " BackgroundFFFFFF c18181B -E0x200")
+        ed.OnEvent("Change", (*) => this.Refresh())
+        ; EM_SETCUEBANNER = 0x1501: 空输入时显示浅灰提示词
+        cue := "搜索命令、=算式、ts 时间戳、b64/url 编解码..."
+        SendMessage(0x1501, true, StrPtr(cue), ed.Hwnd)
+
+        g.OnEvent("Escape", (*) => this.OnEscape())
+        g.OnEvent("Close",  (*) => this.Close())
+
+        this.gui          := g
+        this.edSearch     := ed
+        this.imeComposing := false
+        this.hoverIdx     := 0
+        this.scrollTop    := 1
+
+        ; Win11 原生大圆角 + 精致浅灰边框 (COLORREF 0x00DCDCDC)
+        try {
+            DllCall("dwmapi\DwmSetWindowAttribute", "Ptr", g.Hwnd, "UInt", 33, "UInt*", 2, "UInt", 4)
+            DllCall("dwmapi\DwmSetWindowAttribute", "Ptr", g.Hwnd, "UInt", 34, "UInt*", 0x00DCDCDC, "UInt", 4)
+        }
+
+        for msg, fn in this.msgHandlers
+            OnMessage(msg, fn)
+
+        this.Refresh(false)
+        g.Show("x" this.winX " y" this.winY " w" this.winW " h" this.winH)
+        this.Paint()
+        ed.Focus()
+    }
+
+    static Close(*) {
+        Critical
+        if !IsObject(this.gui)
+            return
+        for msg, fn in this.msgHandlers
+            OnMessage(msg, fn, 0)
+        if IsObject(this.canvas) {
+            Gdip.FreeLayered(this.canvas)
+            this.canvas := ""
+        }
+        try this.gui.Destroy()
+        this.gui          := ""
+        this.edSearch     := ""
+        this.items        := []
+        this.selIdx       := 0
+        this.hoverIdx     := 0
+        this.scrollTop    := 1
+        this.imeComposing := false
+    }
+
+    static CalcWinHeight(rowCount) {
+        vis := Min(this.maxVisible, Max(1, rowCount))
+        return this.listTop + vis * this.rowH + this.footerH + Round(6 * this.dpiScale)
+    }
+
+    static EnsureCanvas(w, h) {
+        if IsObject(this.canvas) {
+            if (this.canvas.w = w && this.canvas.h = h)
+                return this.canvas
+            Gdip.FreeLayered(this.canvas)
+            this.canvas := ""
+        }
+        this.canvas := Gdip.CreateLayered(w, h)
+        return this.canvas
+    }
+
+    static AccentHex() {
+        try return (Indicator.Mode = "work") ? Config.Indicator.colorWork : Config.Indicator.colorLife
+        return "39C5BB"
+    }
+
+    ; ==========================================================================
+    ; PowerToys Run Fluent 浅色 GDI+ 绘制
+    ; ==========================================================================
+    static Paint() {
+        Critical
+        if !IsObject(this.gui)
+            return
+        hwnd := this.gui.Hwnd
+        if !hwnd
+            return
+        s := this.dpiScale
+        w := this.winW
+        h := this.winH
+        L := this.EnsureCanvas(w, h)
+
+        ; 1. 整体清爽浅色卡片底
+        Gdip.Clear(L, 0xFFFAFAFA)
+
+        ; 2. 顶部圆角搜索条 (纯白填充 + 细腻描边 + 矢量放大镜)
+        sbX := this.padX, sbY := this.padY, sbW := w - this.padX * 2, sbH := this.searchH
+        r   := 8 * s
+        Gdip.FillRoundRect(L, 0xFFFFFFFF, sbX, sbY, sbW, sbH, r)
+        Gdip.DrawRoundRect(L, 0xFFC8CDD5, Max(1.0, 1.1 * s), sbX + 0.5, sbY + 0.5, sbW - 1, sbH - 1, r)
+
+        ; 矢量放大镜图标 (高 DPI 锐利不发虚)
+        mgR  := 6.5 * s
+        mgCx := sbX + 21 * s
+        mgCy := sbY + sbH / 2 - 1 * s
+        penW := Max(1.4, 1.7 * s)
+        Gdip.DrawEllipse(L, 0xFF71717A, penW, mgCx - mgR, mgCy - mgR, mgR * 2, mgR * 2)
+        Gdip.DrawLine(L, 0xFF71717A, penW, mgCx + mgR * 0.72, mgCy + mgR * 0.72, mgCx + mgR * 1.48, mgCy + mgR * 1.48)
+
+        ; 3. 结果卡片列表 (双行布局: 图标 + 粗体标题 / 浅灰副标题 + 右侧键帽热键)
+        cnt := this.items.Length
+        if (cnt = 0) {
+            Gdip.DrawText(L, "未找到匹配的命令或算式", 0xFF94A3B8
+                        , this.padX, this.listTop, w - this.padX * 2, this.rowH
+                        , "Microsoft YaHei", 13 * s, 0, 1, 1)
+        } else {
+            vis := Min(this.maxVisible, cnt - this.scrollTop + 1)
+            accentArgb := Gdip.Argb(this.AccentHex(), 255)
+            hasScroll  := (cnt > this.maxVisible)
+            rightPad   := hasScroll ? Round(16 * s) : Round(10 * s)
+
+            loop vis {
+                idx  := this.scrollTop + A_Index - 1
+                item := this.items[idx]
+                ry   := this.listTop + (A_Index - 1) * this.rowH
+                isSel := (idx = this.selIdx)
+                isHov := (idx = this.hoverIdx)
+
+                cardX := Round(10 * s)
+                cardW := w - cardX - rightPad
+                cardH := this.rowH - Round(4 * s)
+                cardY := ry + Round(2 * s)
+
+                if isSel {
+                    ; Win11 PowerToys 标志性柔灰圆角选中底 + 左侧主题色竖胶囊
+                    Gdip.FillRoundRect(L, 0xFFECEFF4, cardX, cardY, cardW, cardH, 7 * s)
+                    pillH := Round(22 * s)
+                    pillW := Max(3.0, 3.5 * s)
+                    Gdip.FillRoundRect(L, accentArgb, cardX + Round(2 * s), cardY + (cardH - pillH) / 2, pillW, pillH, pillW / 2)
+                } else if isHov {
+                    Gdip.FillRoundRect(L, 0xFFF3F5F8, cardX, cardY, cardW, cardH, 7 * s)
+                }
+
+                ; 左侧图标 (柔色圆角微底 + 彩色/清晰符号)
+                icoBox := Round(34 * s)
+                icoX   := cardX + Round(14 * s)
+                icoY   := cardY + (cardH - icoBox) / 2
+                icoCol := item.HasOwnProp("color") ? item.color : this.AccentHex()
+                icoCh  := item.HasOwnProp("icon")  ? item.icon  : "•"
+                Gdip.FillRoundRect(L, Gdip.Argb(icoCol, isSel ? 34 : 20), icoX, icoY, icoBox, icoBox, 8 * s)
+                icoFont := (StrLen(icoCh) <= 2 && RegExMatch(icoCh, "^[\x21-\x7E]+$")) ? "Consolas" : "Segoe UI Emoji"
+                icoPx   := (icoFont = "Consolas") ? (13 * s) : (15 * s)
+                Gdip.DrawText(L, icoCh, Gdip.Argb(icoCol, 240), icoX, icoY, icoBox, icoBox, icoFont, icoPx, 1, 1, 1)
+
+                ; 右侧键帽徽章 (kbd pill)
+                hkW := 0
+                if (item.hotkey != "") {
+                    m := Gdip.MeasureText(L, item.hotkey, "Microsoft YaHei", 10.5 * s, 0, 0)
+                    hkW := Ceil(m.w + 18 * s)
+                    hkH := Round(22 * s)
+                    hkX := cardX + cardW - hkW - Round(12 * s)
+                    hkY := cardY + (cardH - hkH) / 2
+                    Gdip.FillRoundRect(L, isSel ? 0xFFFFFFFF : 0xFFF1F5F9, hkX, hkY, hkW, hkH, 5 * s)
+                    Gdip.DrawRoundRect(L, 0xFFD8DEE8, Max(1.0, 1.0 * s), hkX + 0.5, hkY + 0.5, hkW - 1, hkH - 1, 5 * s)
+                    Gdip.DrawText(L, item.hotkey, 0xFF475569, hkX, hkY, hkW, hkH, "Microsoft YaHei", 10.5 * s, 0, 1, 1)
+                }
+
+                ; 标题 + 副标题 (PowerToys 双行层次)
+                tx := icoX + icoBox + Round(13 * s)
+                tw := cardX + cardW - tx - (hkW > 0 ? hkW + Round(22 * s) : Round(14 * s))
+                Gdip.DrawText(L, item.title, 0xFF18181B, tx, cardY + Round(5 * s),  tw, Round(21 * s)
+                            , "Microsoft YaHei", 13.5 * s, isSel ? 1 : 0, 0, 1)
+                Gdip.DrawText(L, item.desc,  0xFF71717A, tx, cardY + Round(27 * s), tw, Round(17 * s)
+                            , "Microsoft YaHei", 11.0 * s, 0, 0, 1)
+            }
+
+            ; 4. 极细圆角滚动条 (仅超出 7 行时出现)
+            if hasScroll {
+                trackX := w - Round(9 * s)
+                trackY := this.listTop + Round(4 * s)
+                trackH := this.maxVisible * this.rowH - Round(8 * s)
+                thumbH := Max(Round(26 * s), Round(trackH * this.maxVisible / cnt))
+                ratio  := (this.scrollTop - 1) / Max(1, cnt - this.maxVisible)
+                thumbY := trackY + Round((trackH - thumbH) * ratio)
+                Gdip.FillRoundRect(L, 0xFFCBD5E1, trackX, thumbY, Round(4 * s), thumbH, 2 * s)
+            }
+        }
+
+        ; 5. 底部分割线 + 轻量提示
+        ftY := h - this.footerH - Round(2 * s)
+        Gdip.DrawLine(L, 0xFFEAECEF, Max(1.0, 1.0 * s), this.padX, ftY, w - this.padX, ftY)
+        hintTxt := "大写+jk/g/gg 或 ↑↓ 选行   ·   Enter 执行   ·   =算式  ts 时间戳  b64/url   ·   Esc 关闭"
+        Gdip.DrawText(L, hintTxt, 0xFF8B95A5, this.padX, ftY + Round(2 * s), w - this.padX * 2, this.footerH - Round(2 * s)
+                    , "Microsoft YaHei", 10.0 * s, 0, 0, 1)
+
+        ; 一次性 BitBlt 到窗口 DC (仅重绘非 Edit 区域, 零闪烁)
+        if (!IsObject(this.gui) || !IsObject(L))
+            return
+        hdc := DllCall("user32\GetDC", "Ptr", hwnd, "Ptr")
+        if hdc {
+            DllCall("gdi32\BitBlt", "Ptr", hdc, "Int", 0, "Int", 0, "Int", w, "Int", h
+                  , "Ptr", L.hdc, "Int", 0, "Int", 0, "UInt", 0x00CC0020)
+            DllCall("user32\ReleaseDC", "Ptr", hwnd, "Ptr", hdc)
+        }
+        ; 确保 Edit 文本框始终在最上层清晰重绘
+        if IsObject(this.edSearch)
+            DllCall("user32\InvalidateRect", "Ptr", this.edSearch.Hwnd, "Ptr", 0, "Int", 0)
+    }
+
+    ; ==========================================================================
+    ; 窗口消息与交互
+    ; ==========================================================================
+    static OnPaint(wParam, lParam, msg, hwnd) {
+        if (IsObject(this.gui) && hwnd = this.gui.Hwnd) {
+            ps := Buffer(A_PtrSize = 8 ? 72 : 64, 0)
+            DllCall("user32\BeginPaint", "Ptr", hwnd, "Ptr", ps, "Ptr")
+            this.Paint()
+            DllCall("user32\EndPaint", "Ptr", hwnd, "Ptr", ps)
+            return 0
+        }
+    }
+
+    static OnEraseBkgnd(wParam, lParam, msg, hwnd) {
+        if (IsObject(this.gui) && hwnd = this.gui.Hwnd)
+            return 1
+    }
+
+    static OnActivate(wParam, lParam, msg, hwnd) {
+        if (IsObject(this.gui) && hwnd = this.gui.Hwnd && (wParam & 0xFFFF) = 0)
+            SetTimer () => this.Close(), -10
+    }
+
+    static OnEscape(*) {
+        if this.IsImeComposing()
+            return
+        this.Close()
+    }
+
+    static OnImeStart(wParam, lParam, msg, hwnd) {
+        if (IsObject(this.edSearch) && hwnd = this.edSearch.Hwnd)
+            this.imeComposing := true
+    }
+
+    static OnImeEnd(wParam, lParam, msg, hwnd) {
+        if (IsObject(this.edSearch) && hwnd = this.edSearch.Hwnd)
+            this.imeComposing := false
+    }
+
+    static IsImeComposing() {
+        if !IsObject(this.edSearch)
+            return false
+        if this.imeComposing
+            return true
+        hIMC := DllCall("imm32\ImmGetContext", "Ptr", this.edSearch.Hwnd, "Ptr")
+        if !hIMC
+            return false
+        compLen := DllCall("imm32\ImmGetCompositionStringW", "Ptr", hIMC, "UInt", 0x0008, "Ptr", 0, "UInt", 0, "Int")
+        DllCall("imm32\ImmReleaseContext", "Ptr", this.edSearch.Hwnd, "Ptr", hIMC)
+        return (compLen > 0)
+    }
+
+    static IsNavReady() {
+        return IsObject(this.gui) && WinActive("ahk_id " this.gui.Hwnd) && !this.IsImeComposing()
+    }
+
+    static HitTestRow(py) {
+        if (this.items.Length = 0 || py < this.listTop)
+            return 0
+        rel := (py - this.listTop) // this.rowH
+        if (rel < 0 || rel >= this.maxVisible)
+            return 0
+        idx := this.scrollTop + rel
+        return (idx >= 1 && idx <= this.items.Length) ? idx : 0
+    }
+
+    static OnMouseMove(wParam, lParam, msg, hwnd) {
+        if (!IsObject(this.gui) || hwnd != this.gui.Hwnd)
+            return
+        py := (lParam >> 16) & 0xFFFF
+        if (py >= 0x8000)
+            py -= 0x10000
+        hit := this.HitTestRow(py)
+        if (hit != this.hoverIdx) {
+            this.hoverIdx := hit
+            this.Paint()
+        }
+    }
+
+    static OnLButtonDown(wParam, lParam, msg, hwnd) {
+        if (!IsObject(this.gui) || hwnd != this.gui.Hwnd)
+            return
+        py := (lParam >> 16) & 0xFFFF
+        if (py >= 0x8000)
+            py -= 0x10000
+        hit := this.HitTestRow(py)
+        if (hit > 0) {
+            this.SetSelected(hit)
+            if IsObject(this.edSearch)
+                this.edSearch.Focus()
+            return 0
+        }
+    }
+
+    static OnLButtonDblClk(wParam, lParam, msg, hwnd) {
+        if (!IsObject(this.gui) || hwnd != this.gui.Hwnd)
+            return
+        py := (lParam >> 16) & 0xFFFF
+        if (py >= 0x8000)
+            py -= 0x10000
+        hit := this.HitTestRow(py)
+        if (hit > 0) {
+            this.selIdx := hit
+            SetTimer () => this.RunSelected(), -1
+            return 0
+        }
+    }
+
+    static OnMouseWheel(wParam, lParam, msg, hwnd) {
+        if !IsObject(this.gui)
+            return
+        if (hwnd != this.gui.Hwnd && (!IsObject(this.edSearch) || hwnd != this.edSearch.Hwnd))
+            return
+        delta := (wParam >> 16) & 0xFFFF
+        if (delta >= 0x8000)
+            delta -= 0x10000
+        this.MoveSelection(delta > 0 ? -1 : 1)
+        return 0
+    }
+
+    static SetSelected(idx) {
+        if (this.items.Length = 0)
+            return
+        idx := Min(this.items.Length, Max(1, idx))
+        this.selIdx := idx
+        if (idx < this.scrollTop)
+            this.scrollTop := idx
+        else if (idx >= this.scrollTop + this.maxVisible)
+            this.scrollTop := idx - this.maxVisible + 1
+        this.Paint()
+    }
+
+    static MoveSelection(delta) {
+        if (this.items.Length = 0)
+            return
+        cnt  := this.items.Length
+        next := (this.selIdx > 0) ? (this.selIdx + delta) : 1
+        if (next < 1)
+            next := cnt
+        else if (next > cnt)
+            next := 1
+        this.SetSelected(next)
+    }
+
+    static Refresh(repaint := true) {
+        if !IsObject(this.edSearch)
+            return
+        raw  := Trim(this.edSearch.Value)
+        list := []
+
+        toolItems := this.EvalInlineTools(raw)
+        for it in toolItems
+            list.Push(it)
+
+        if (toolItems.Length = 0) {
+            pool := this.BuildCommandPool()
+            if (raw = "" || raw = "?") {
+                for cmd in pool
+                    list.Push(cmd)
+            } else {
+                scored := []
+                qLow := StrLower(raw)
+                for cmd in pool {
+                    sc := this.FuzzyScore(raw, cmd.title " " cmd.desc " " cmd.kw " " cmd.hotkey)
+                    ; 精确命中短命令别名 (如 sfl / sfw / cdl / cdw) 时置顶最高优先级
+                    if (cmd.hotkey != "" && StrLower(cmd.hotkey) = qLow)
+                        sc += 1000
+                    if (sc > 0)
+                        scored.Push({ score: sc, cmd: cmd })
+                }
+                this.SortScored(scored)
+                for s in scored
+                    list.Push(s.cmd)
+            }
+        }
+
+        this.items     := list
+        this.selIdx    := (list.Length > 0) ? 1 : 0
+        this.hoverIdx  := 0
+        this.scrollTop := 1
+
+        ; 根据结果条数动态调整窗口高度 (1~7 行), 顶部坐标保持不变
+        newH := this.CalcWinHeight(list.Length)
+        if (newH != this.winH) {
+            this.winH := newH
+            if repaint && IsObject(this.gui)
+                WinMove(this.winX, this.winY, this.winW, this.winH, this.gui.Hwnd)
+        }
+        if repaint
+            this.Paint()
+    }
+
+    ; 合并静态命令 + 动态已保存的窗口布局 (搜布局名可直接一键恢复)
+    static BuildCommandPool() {
+        pool := []
+        for cmd in this.commands
+            pool.Push(cmd)
+        if Config.Modules.Get("Layout", false) {
+            for name in Layout.ListNames() {
+                pool.Push({
+                    icon:     "▦",
+                    color:    "0D9488",
+                    title:    "恢复布局: " name,
+                    desc:     "一键还原已保存的桌面布局 [" name "]",
+                    hotkey:   "Layout",
+                    kw:       "layout restore huifu buju " name,
+                    needPrev: false,
+                    run:      this.MakeRestoreLayoutAction(name)
+                })
+            }
+        }
+        return pool
+    }
+
+    static MakeRestoreLayoutAction(name) {
+        return () => Layout.Restore(name, Config.Layout.minimizeOthersOnSwitch)
+    }
+
+    static RunSelected() {
+        if (this.items.Length = 0)
+            return
+        idx := this.selIdx
+        if (!idx || idx > this.items.Length)
+            return
+
+        item := this.items[idx]
+        prev := this.prevHwnd
+        this.Close()
+
+        if (item.HasOwnProp("needPrev") && item.needPrev && prev && WinExist("ahk_id " prev)) {
+            try WinActivate("ahk_id " prev)
+            Sleep 45
+        }
+        try item.run.Call()
+        catch as e
+            ShowTip("命令执行失败: " e.Message, 2200, "FF4D4F")
+    }
+
+    static CopyVal(val, msg := "已复制") {
+        A_Clipboard := val
+        ShowTip(msg ": " (StrLen(val) > 50 ? SubStr(val, 1, 50) "..." : val), 1800)
+    }
+
+    ; ==========================================================================
+    ; 行内工具引擎: 计算器 / 时间戳 / Base64 / URL 编解码
+    ; ==========================================================================
+    static EvalInlineTools(raw) {
+        if (raw = "")
+            return []
+
+        if RegExMatch(raw, "i)^ts(?:\s+(.*))?$", &m)
+            return this.ToolTimestamp(Trim(m[1]))
+
+        if RegExMatch(raw, "i)^b64(d?)(?:\s+(.*))?$", &m) {
+            isDec := (StrLower(m[1]) = "d")
+            arg   := m[2] != "" ? m[2] : A_Clipboard
+            return this.ToolBase64(arg, isDec, m[2] = "")
+        }
+
+        if RegExMatch(raw, "i)^url(d?)(?:\s+(.*))?$", &m) {
+            isDec := (StrLower(m[1]) = "d")
+            arg   := m[2] != "" ? m[2] : A_Clipboard
+            return this.ToolUrl(arg, isDec, m[2] = "")
+        }
+
+        expr := ""
+        if (SubStr(raw, 1, 1) = "=") {
+            expr := Trim(SubStr(raw, 2))
+        } else if (RegExMatch(raw, "[\+\-\*/%\^]") && RegExMatch(raw, "^[\d\s\.\+\-\*/%\^\(\)a-zA-Z_,xX]+$")) {
+            expr := raw
+        }
+        if (expr != "") {
+            res := this.EvalMath(expr)
+            if res.ok {
+                valStr := this.FormatNumber(res.val)
+                out := [{
+                    icon: "=", color: "0D9488",
+                    title: valStr,
+                    desc:  "计算结果 (回车复制)",
+                    hotkey: "Calc",
+                    needPrev: false,
+                    run: this.MakeCopyAction(valStr, "已复制计算结果")
+                }]
+                if (res.val = Floor(res.val) && Abs(res.val) <= 0x7FFFFFFFFFFFF) {
+                    hexStr := Format("0x{:X}", Integer(res.val))
+                    out.Push({
+                        icon: "0x", color: "6366F1",
+                        title: hexStr,
+                        desc:  "十六进制 (回车复制)",
+                        hotkey: "Hex",
+                        needPrev: false,
+                        run: this.MakeCopyAction(hexStr, "已复制 Hex")
+                    })
+                }
+                return out
+            } else if (SubStr(raw, 1, 1) = "=") {
+                return [{ icon: "=", color: "EF4444", title: "算式未完成或有误", desc: res.err, hotkey: "Calc", needPrev: false, run: () => "" }]
+            }
+        }
+        return []
+    }
+
+    static MakeCopyAction(val, label) {
+        return () => this.CopyVal(val, label)
+    }
+
+    ; --- 时间戳工具 ---
+    static ToolTimestamp(arg) {
+        tzOff := DateDiff(A_Now, A_NowUTC, "Seconds")
+        if (arg = "") {
+            sec := DateDiff(A_NowUTC, "19700101000000", "Seconds")
+            ms  := sec * 1000 + A_MSec
+            nowStr := FormatTime(A_Now, "yyyy-MM-dd HH:mm:ss")
+            return [
+                { icon: "🕒", color: "2563EB", title: String(sec), desc: "当前 Unix 秒级时间戳 (回车复制)", hotkey: "10位",  needPrev: false, run: this.MakeCopyAction(String(sec), "已复制时间戳") },
+                { icon: "🕒", color: "4F46E5", title: String(ms),  desc: "当前 Unix 毫秒时间戳 (回车复制)", hotkey: "13位",  needPrev: false, run: this.MakeCopyAction(String(ms), "已复制毫秒时间戳") },
+                { icon: "📅", color: "0D9488", title: nowStr,      desc: "当前本地日期时间 (回车复制)",     hotkey: "Local", needPrev: false, run: this.MakeCopyAction(nowStr, "已复制时间") }
+            ]
+        }
+
+        if RegExMatch(arg, "^-?\d{9,13}$") {
+            num := Integer(arg)
+            isMs := (StrLen(LTrim(arg, "-")) >= 12)
+            sec  := isMs ? (num // 1000) : num
+            msRem := isMs ? Mod(Abs(num), 1000) : 0
+            localTs := DateAdd("19700101000000", sec + tzOff, "Seconds")
+            utcTs   := DateAdd("19700101000000", sec, "Seconds")
+            localStr := FormatTime(localTs, "yyyy-MM-dd HH:mm:ss") (isMs ? Format(".{:03d}", msRem) : "")
+            utcStr   := FormatTime(utcTs,   "yyyy-MM-dd HH:mm:ss") " UTC"
+            return [
+                { icon: "📅", color: "0D9488", title: localStr, desc: "本地时间 (回车复制)", hotkey: "Local", needPrev: false, run: this.MakeCopyAction(localStr, "已复制本地时间") },
+                { icon: "🌐", color: "2563EB", title: utcStr,   desc: "UTC 时间 (回车复制)", hotkey: "UTC",   needPrev: false, run: this.MakeCopyAction(utcStr, "已复制 UTC 时间") }
+            ]
+        }
+
+        norm := StrReplace(arg, "/", "-")
+        if RegExMatch(norm, "^(\d{4})-(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2})(?::(\d{1,2}))?(?::(\d{1,2}))?)?$", &m) {
+            hh := m[4] != "" ? Integer(m[4]) : 0
+            mi := m[5] != "" ? Integer(m[5]) : 0
+            ss := m[6] != "" ? Integer(m[6]) : 0
+            ts := Format("{:04d}{:02d}{:02d}{:02d}{:02d}{:02d}", Integer(m[1]), Integer(m[2]), Integer(m[3]), hh, mi, ss)
+            sec := DateDiff(ts, "19700101000000", "Seconds") - tzOff
+            ms  := sec * 1000
+            return [
+                { icon: "🕒", color: "2563EB", title: String(sec), desc: "Unix 秒级时间戳 (回车复制)", hotkey: "10位", needPrev: false, run: this.MakeCopyAction(String(sec), "已复制时间戳") },
+                { icon: "🕒", color: "4F46E5", title: String(ms),  desc: "Unix 毫秒时间戳 (回车复制)", hotkey: "13位", needPrev: false, run: this.MakeCopyAction(String(ms), "已复制毫秒时间戳") }
+            ]
+        }
+
+        return [{ icon: "🕒", color: "64748B", title: "时间戳格式示例", desc: "ts / ts 1700000000 / ts 2026-12-13 21:00:00", hotkey: "TS", needPrev: false, run: () => "" }]
+    }
+
+    ; --- Base64 编解码 (UTF-8, 原生 crypt32) ---
+    static ToolBase64(text, isDec, fromClip) {
+        srcTag := fromClip ? " (来源: 剪贴板)" : ""
+        if (text = "")
+            return [{ icon: "64", color: "64748B", title: "无输入内容", desc: "请输入文本或先复制内容到剪贴板", hotkey: "B64", needPrev: false, run: () => "" }]
+        try {
+            out := isDec ? this.Base64Decode(text) : this.Base64Encode(text)
+            label := isDec ? "Base64 解码" : "Base64 编码"
+            return [{
+                icon: "64", color: "7C3AED",
+                title: StrLen(out) > 48 ? SubStr(out, 1, 48) "..." : out,
+                desc:  label srcTag " — 回车复制完整结果",
+                hotkey: isDec ? "B64D" : "B64",
+                needPrev: false,
+                run: this.MakeCopyAction(out, "已复制" label)
+            }]
+        } catch as e {
+            return [{ icon: "64", color: "EF4444", title: "Base64 转换失败", desc: e.Message, hotkey: "B64", needPrev: false, run: () => "" }]
+        }
+    }
+
+    static Base64Encode(str) {
+        len := StrPut(str, "UTF-8") - 1
+        if (len <= 0)
+            return ""
+        buf := Buffer(len, 0)
+        StrPut(str, buf, len, "UTF-8")
+        flags := 0x40000001
+        chars := 0
+        if !DllCall("crypt32\CryptBinaryToStringW", "Ptr", buf, "UInt", len, "UInt", flags, "Ptr", 0, "UInt*", &chars)
+            throw Error("编码失败")
+        out := Buffer(chars * 2, 0)
+        DllCall("crypt32\CryptBinaryToStringW", "Ptr", buf, "UInt", len, "UInt", flags, "Ptr", out, "UInt*", &chars)
+        return StrGet(out, "UTF-16")
+    }
+
+    static Base64Decode(b64) {
+        s := RegExReplace(b64, "\s+", "")
+        if (s = "")
+            return ""
+        bytes := 0
+        if !DllCall("crypt32\CryptStringToBinaryW", "WStr", s, "UInt", 0, "UInt", 1, "Ptr", 0, "UInt*", &bytes, "Ptr", 0, "Ptr", 0)
+            throw Error("不是合法的 Base64 字符串")
+        buf := Buffer(bytes + 1, 0)
+        DllCall("crypt32\CryptStringToBinaryW", "WStr", s, "UInt", 0, "UInt", 1, "Ptr", buf, "UInt*", &bytes, "Ptr", 0, "Ptr", 0)
+        return StrGet(buf, bytes, "UTF-8")
+    }
+
+    ; --- URL 编解码 (UTF-8) ---
+    static ToolUrl(text, isDec, fromClip) {
+        srcTag := fromClip ? " (来源: 剪贴板)" : ""
+        if (text = "")
+            return [{ icon: "%", color: "64748B", title: "无输入内容", desc: "请输入文本或先复制内容到剪贴板", hotkey: "URL", needPrev: false, run: () => "" }]
+        out := isDec ? this.UrlDecode(text) : this.UrlEncode(text)
+        label := isDec ? "URL 解码" : "URL 编码"
+        return [{
+            icon: "%", color: "0284C7",
+            title: StrLen(out) > 48 ? SubStr(out, 1, 48) "..." : out,
+            desc:  label srcTag " — 回车复制完整结果",
+            hotkey: isDec ? "URLD" : "URL",
+            needPrev: false,
+            run: this.MakeCopyAction(out, "已复制" label)
+        }]
+    }
+
+    static UrlEncode(str) {
+        len := StrPut(str, "UTF-8") - 1
+        if (len <= 0)
+            return ""
+        buf := Buffer(len, 0)
+        StrPut(str, buf, len, "UTF-8")
+        out := ""
+        loop len {
+            b := NumGet(buf, A_Index - 1, "UChar")
+            if ((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+             || b = 45 || b = 46 || b = 95 || b = 126)
+                out .= Chr(b)
+            else
+                out .= Format("%{:02X}", b)
+        }
+        return out
+    }
+
+    static UrlDecode(str) {
+        s := StrReplace(str, "+", " ")
+        bytes := []
+        i := 1, n := StrLen(s)
+        while (i <= n) {
+            ch := SubStr(s, i, 1)
+            if (ch = "%" && i + 2 <= n && RegExMatch(SubStr(s, i + 1, 2), "^[0-9A-Fa-f]{2}$")) {
+                bytes.Push(Integer("0x" SubStr(s, i + 1, 2)))
+                i += 3
+            } else {
+                bLen := StrPut(ch, "UTF-8") - 1
+                tmp := Buffer(bLen, 0)
+                StrPut(ch, tmp, bLen, "UTF-8")
+                loop bLen
+                    bytes.Push(NumGet(tmp, A_Index - 1, "UChar"))
+                i++
+            }
+        }
+        if (bytes.Length = 0)
+            return ""
+        out := Buffer(bytes.Length + 1, 0)
+        for idx, b in bytes
+            NumPut("UChar", b, out, idx - 1)
+        return StrGet(out, bytes.Length, "UTF-8")
+    }
+
+    ; ==========================================================================
+    ; 纯 AHK v2 递归下降数学表达式求值器
+    ; ==========================================================================
+    static EvalMath(expr) {
+        try {
+            toks := this.MathTokenize(expr)
+            if (toks.Length = 0)
+                return { ok: false, val: 0, err: "空表达式" }
+            st := { toks: toks, pos: 1 }
+            val := this.MathParseAdd(st)
+            if (st.pos <= toks.Length)
+                return { ok: false, val: 0, err: "多余字符: " toks[st.pos].v }
+            return { ok: true, val: val, err: "" }
+        } catch as e {
+            return { ok: false, val: 0, err: e.Message }
+        }
+    }
+
+    static MathTokenize(s) {
+        toks := []
+        i := 1, n := StrLen(s)
+        while (i <= n) {
+            rest := SubStr(s, i)
+            if RegExMatch(rest, "^\s+", &m) {
+                i += StrLen(m[0])
+            } else if RegExMatch(rest, "^0[xX][0-9A-Fa-f]+", &m) {
+                toks.Push({ t: "num", v: Integer(m[0]) })
+                i += StrLen(m[0])
+            } else if RegExMatch(rest, "^\d+(?:\.\d+)?", &m) {
+                toks.Push({ t: "num", v: Number(m[0]) })
+                i += StrLen(m[0])
+            } else if RegExMatch(rest, "^[A-Za-z_][A-Za-z0-9_]*", &m) {
+                toks.Push({ t: "id", v: StrLower(m[0]) })
+                i += StrLen(m[0])
+            } else if RegExMatch(rest, "^(\*\*|//)", &m) {
+                toks.Push({ t: "op", v: m[1] })
+                i += 2
+            } else if InStr("+-*/%^(),", SubStr(rest, 1, 1)) {
+                toks.Push({ t: "op", v: SubStr(rest, 1, 1) })
+                i++
+            } else {
+                throw Error("非法字符: " SubStr(rest, 1, 1))
+            }
+        }
+        return toks
+    }
+
+    static MathPeek(st) {
+        return (st.pos <= st.toks.Length) ? st.toks[st.pos] : ""
+    }
+
+    static MathParseAdd(st) {
+        v := this.MathParseMul(st)
+        while (tk := this.MathPeek(st)) && tk.t = "op" && (tk.v = "+" || tk.v = "-") {
+            st.pos++
+            r := this.MathParseMul(st)
+            v := (tk.v = "+") ? (v + r) : (v - r)
+        }
+        return v
+    }
+
+    static MathParseMul(st) {
+        v := this.MathParsePow(st)
+        while (tk := this.MathPeek(st)) && tk.t = "op" && (tk.v = "*" || tk.v = "/" || tk.v = "//" || tk.v = "%") {
+            st.pos++
+            r := this.MathParsePow(st)
+            if ((tk.v = "/" || tk.v = "//" || tk.v = "%") && r = 0)
+                throw Error("除数不能为 0")
+            if (tk.v = "*")
+                v := v * r
+            else if (tk.v = "/")
+                v := v / r
+            else if (tk.v = "//")
+                v := Floor(v / r)
+            else
+                v := Mod(v, r)
+        }
+        return v
+    }
+
+    static MathParsePow(st) {
+        v := this.MathParseUnary(st)
+        if (tk := this.MathPeek(st)) && tk.t = "op" && (tk.v = "**" || tk.v = "^") {
+            st.pos++
+            r := this.MathParsePow(st)
+            v := v ** r
+        }
+        return v
+    }
+
+    static MathParseUnary(st) {
+        if (tk := this.MathPeek(st)) && tk.t = "op" && (tk.v = "+" || tk.v = "-") {
+            st.pos++
+            r := this.MathParseUnary(st)
+            return (tk.v = "-") ? -r : r
+        }
+        return this.MathParsePrimary(st)
+    }
+
+    static MathParsePrimary(st) {
+        tk := this.MathPeek(st)
+        if !tk
+            throw Error("表达式不完整")
+        if (tk.t = "num") {
+            st.pos++
+            return tk.v
+        }
+        if (tk.t = "op" && tk.v = "(") {
+            st.pos++
+            v := this.MathParseAdd(st)
+            endTk := this.MathPeek(st)
+            if (!endTk || endTk.t != "op" || endTk.v != ")")
+                throw Error("缺少右括号")
+            st.pos++
+            return v
+        }
+        if (tk.t = "id") {
+            name := tk.v
+            st.pos++
+            if (name = "pi")
+                return 3.141592653589793
+            if (name = "e")
+                return 2.718281828459045
+            nx := this.MathPeek(st)
+            if (!nx || nx.t != "op" || nx.v != "(")
+                throw Error("未知标识符: " name)
+            st.pos++
+            args := []
+            if !(this.MathPeek(st) && this.MathPeek(st).v = ")") {
+                loop {
+                    args.Push(this.MathParseAdd(st))
+                    sep := this.MathPeek(st)
+                    if (sep && sep.t = "op" && sep.v = ",")
+                        st.pos++
+                    else
+                        break
+                }
+            }
+            endTk := this.MathPeek(st)
+            if (!endTk || endTk.t != "op" || endTk.v != ")")
+                throw Error("函数缺少右括号")
+            st.pos++
+            return this.MathCall(name, args)
+        }
+        throw Error("意外符号: " tk.v)
+    }
+
+    static MathCall(name, args) {
+        if (args.Length < 1)
+            throw Error("函数缺少参数: " name)
+        switch name {
+            case "sqrt":  return Sqrt(args[1])
+            case "abs":   return Abs(args[1])
+            case "round": return args.Length >= 2 ? Round(args[1], Integer(args[2])) : Round(args[1])
+            case "floor": return Floor(args[1])
+            case "ceil":  return Ceil(args[1])
+            case "sin":   return Sin(args[1])
+            case "cos":   return Cos(args[1])
+            case "tan":   return Tan(args[1])
+            case "ln":    return Ln(args[1])
+            case "log":   return Log(args[1])
+            case "min":   return Min(args*)
+            case "max":   return Max(args*)
+        }
+        throw Error("不支持的函数: " name)
+    }
+
+    static FormatNumber(v) {
+        if (v = Floor(v) && Abs(v) < 1e15)
+            return String(Integer(v))
+        s := Format("{:.8f}", v)
+        s := RegExReplace(s, "0+$", "")
+        s := RegExReplace(s, "\.$", "")
+        return s
+    }
+
+    ; ==========================================================================
+    ; 模糊搜索打分
+    ; ==========================================================================
+    static FuzzyScore(query, haystack) {
+        h := StrLower(haystack)
+        words := StrSplit(RegExReplace(Trim(StrLower(query)), "\s+", " "), " ")
+        total := 0
+        for w in words {
+            if (w = "")
+                continue
+            pos := InStr(h, w)
+            if (pos > 0) {
+                total += 100 + (pos = 1 ? 30 : 0)
+                continue
+            }
+            qi := 1, qLen := StrLen(w), hPos := 1, matched := 0
+            while (qi <= qLen) {
+                ch := SubStr(w, qi, 1)
+                found := InStr(h, ch, , hPos)
+                if !found
+                    return 0
+                hPos := found + 1
+                matched++
+                qi++
+            }
+            total += 20 + matched * 2
+        }
+        return total
+    }
+
+    static SortScored(arr) {
+        n := arr.Length
+        loop n - 1 {
+            i := A_Index + 1
+            cur := arr[i]
+            j := i - 1
+            while (j >= 1 && arr[j].score < cur.score) {
+                arr[j + 1] := arr[j]
+                j--
+            }
+            arr[j + 1] := cur
+        }
+    }
+}

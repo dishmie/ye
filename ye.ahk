@@ -38,13 +38,19 @@ SetWorkingDir A_ScriptDir
 A_HotkeyInterval        := Config.HotkeyRate.interval
 A_MaxHotkeysPerInterval := Config.HotkeyRate.maxPerInterval
 
-#Include lib\Util.ahk
 #Include lib\Gdip.ahk
+#Include lib\Osd.ahk
+#Include lib\Util.ahk
 #Include modules\Indicator.ahk
 #Include modules\Nav.ahk
 #Include modules\AppSwitch.ahk
 #Include modules\Sms.ahk
 #Include modules\RegexGen.ahk
+#Include modules\PortCheck.ahk
+#Include modules\ShutdownTimer.ahk
+#Include modules\SnipOcr.ahk
+#Include modules\Layout.ahk
+#Include modules\Palette.ahk
 #Include modules\Basic.ahk
 
 ; --- 托盘 ---
@@ -59,7 +65,12 @@ Registry := Map(
     "AppSwitch", AppSwitch,
     "Sms",       Sms,
     "RegexGen",  RegexGen,
-    "Basic",     Basic
+    "PortCheck",     PortCheck,
+    "ShutdownTimer", ShutdownTimer,
+    "SnipOcr",       SnipOcr,
+    "Layout",        Layout,
+    "Palette",       Palette,
+    "Basic",         Basic
 )
 
 failed := []
