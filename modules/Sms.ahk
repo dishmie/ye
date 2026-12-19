@@ -16,8 +16,8 @@ class Sms {
 
     static Start() {
         this.timer := () => Sms.Fetch(false)
-        Hotkey "^!F9", (*) => this.Fetch(true)
-        Hotkey "^+F9", (*) => this.Toggle()
+        Features.Bind("Sms.Fetch", "^!F9", (*) => this.Fetch(true))
+        Features.Bind("Sms.Listen", "^+F9", (*) => this.Toggle())
     }
 
     static Toggle() {

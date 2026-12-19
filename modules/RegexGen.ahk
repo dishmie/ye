@@ -12,7 +12,7 @@ class RegexGen {
     static gui := ""
 
     static Start() {
-        Hotkey "!+r", (*) => this.Open()
+        Features.Bind("RegexGen.Open", "!+r", (*) => this.Open())
     }
 
     static Open() {

@@ -24,7 +24,7 @@ class PortCheck {
     static wmi      := ""
 
     static Start() {
-        Hotkey "!+p", (*) => this.Open()
+        Features.Bind("PortCheck.Open", "!+p", (*) => this.Open())
     }
 
     static Open() {

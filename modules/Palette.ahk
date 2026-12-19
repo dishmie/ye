@@ -2,7 +2,7 @@
 ; modules/Palette.ahk - 个人命令面板 (Win11 PowerToys Run 浅色 Fluent 风格)
 ;
 ; 热键:
-;   大写键(F13)+Space    打开 / 关闭命令面板
+;   大写键(F13)+Alt+Space    打开 / 关闭命令面板
 ;
 ; 能力:
 ;   1. 模糊搜索并执行 ye 全部模块功能, 兼作热键速查表 (输入 ? 看全部)
@@ -14,6 +14,7 @@
 ;   大写+j/k/g/gg 或 ↑/↓ 或 Ctrl+J/K 或滚轮   上下选行 (中文输入法组合态自动放行)
 ;   大写+h/l/0/4                              移动搜索框光标
 ;   Enter / 双击行                            执行命令或复制结果
+;   单击行右侧开关                           启用 / 禁用该功能与热键
 ;   Esc / 失焦                                关闭
 ; ==============================================================================
 
@@ -28,6 +29,7 @@ class Palette {
     static scrollTop    := 1       ; 视口首行索引 (1-based)
     static maxVisible   := 5       ; 最多同时显示 5 条紧凑双行卡片
     static commands     := []
+    static disabledOnly := false
     static imeComposing := false
 
     ; 物理像素布局缓存 (每次 Open 按当前 DPI 计算)
@@ -52,8 +54,9 @@ class Palette {
             0x020A, ObjBindMethod(this, "OnMouseWheel")
         )
 
-        HotIf (*) => Nav.capsDown
-        Hotkey "Space", (*) => this.Toggle()
+        HotIf (*) => Nav.HasAltChord()
+        Hotkey "Space",  (*) => this.Toggle()
+        Hotkey "!Space", (*) => this.Toggle()
         HotIf()
 
         ; 仅当命令面板激活且输入法未处于组合态时才接管导航与回车
@@ -71,42 +74,80 @@ class Palette {
 
     static InitCommands() {
         this.commands := [
-            { icon: "◐", color: "39C5BB", title: "切换 Life / Work 模式",   desc: "切换右下角指示灯、Win+2/3 与同名布局", hotkey: "Ctrl+Alt+F11", kw: "mode life work indicator qiehuan moshi",       needPrev: false, run: () => Indicator.Toggle() },
-            { icon: "🌿", color: "39C5BB", title: "切换到 Life 模式与布局",  desc: "切换为 Life 模式并一键恢复 life 布局", hotkey: "cdl",          kw: "cdl life mode layout qiehuan",                 needPrev: false, run: () => Indicator.SetMode("life", true) },
-            { icon: "🔥", color: "FF6B35", title: "切换到 Work 模式与布局",  desc: "切换为 Work 模式并一键恢复 work 布局", hotkey: "cdw",          kw: "cdw work mode layout qiehuan",                 needPrev: false, run: () => Indicator.SetMode("work", true) },
-            { icon: "💾", color: "39C5BB", title: "保存当前布局为 Life",     desc: "将当前所有可见窗口直接保存为 life 布局", hotkey: "sfl",        kw: "sfl save life layout baocun buju",             needPrev: false, run: () => Layout.Save("life") },
-            { icon: "💾", color: "FF6B35", title: "保存当前布局为 Work",     desc: "将当前所有可见窗口直接保存为 work 布局", hotkey: "sfw",        kw: "sfw save work layout baocun buju",             needPrev: false, run: () => Layout.Save("work") },
-            { icon: "▦", color: "0D9488", title: "工作区窗口布局管理",      desc: "管理、预览、恢复或删除已保存的桌面布局", hotkey: "Layout",      kw: "layout workspace window buju paiban chuangkou", needPrev: false, run: () => Layout.OpenManager() },
-            { icon: "💾", color: "2563EB", title: "保存当前桌面布局快照",    desc: "自定义名称记录所有可见窗口的位置与状态", hotkey: "Save",       kw: "layout save snapshot baocun buju kuaizhao",     needPrev: false, run: () => Layout.SavePrompt() },
-            { icon: "◧", color: "0284C7", title: "窗口贴靠: 左半屏",        desc: "将上一个活动窗口精准对齐到左半屏",     hotkey: "Left 50%",    kw: "snap left half fenping zuobanping buju",        needPrev: true,  run: () => Layout.SnapActive(0, 0, 0.5, 1, "左半屏") },
-            { icon: "◨", color: "0284C7", title: "窗口贴靠: 右半屏",        desc: "将上一个活动窗口精准对齐到右半屏",     hotkey: "Right 50%",   kw: "snap right half fenping youbanping buju",       needPrev: true,  run: () => Layout.SnapActive(0.5, 0, 0.5, 1, "右半屏") },
-            { icon: "▣", color: "0284C7", title: "窗口贴靠: 居中大窗",      desc: "将上一个活动窗口居中并设为 76%×84%",   hotkey: "Center",      kw: "snap center juzhong fenping buju",              needPrev: true,  run: () => Layout.SnapActive(0.12, 0.08, 0.76, 0.84, "居中大窗") },
-            { icon: "❐", color: "0284C7", title: "窗口最大化 / 还原",       desc: "切换上一个活动窗口的最大化状态",       hotkey: "Max",         kw: "maximize restore zuidahua huanyuan chuangkou",  needPrev: true,  run: () => Layout.ToggleMaximizeActive() },
-            { icon: "⇄", color: "0284C7", title: "窗口移到下一块显示器",    desc: "保持相对比例跨屏移动上一个活动窗口",   hotkey: "Next Mon",    kw: "monitor screen next kuaping xianshiqi",         needPrev: true,  run: () => Layout.MoveActiveToNextMonitor() },
-            { icon: "⚡", color: "2563EB", title: "端口占用查询",            desc: "查端口/进程详情与命令行，支持一键强杀", hotkey: "Alt+Shift+P",   kw: "port netstat pid kill duankou",                needPrev: false, run: () => PortCheck.Open() },
-            { icon: "⏰", color: "7C3AED", title: "定时关机 / 重启",         desc: "支持倒计时 (30min) 与指定时间 (23:30)", hotkey: "大写+F4",       kw: "shutdown reboot timer guanji chongqi dingshi", needPrev: false, run: () => ShutdownTimer.Open() },
-            { icon: "⏹", color: "EF4444", title: "取消定时关机",            desc: "执行 shutdown -a 撤销计划任务",       hotkey: "shutdown -a",   kw: "shutdown cancel abort quxiao guanji",          needPrev: false, run: () => ShutdownTimer.CancelTask() },
-            { icon: "✂", color: "0D9488", title: "框选贴图 (Pin 置顶)",     desc: "框选屏幕区域钉成可缩放置顶悬浮窗",    hotkey: "大写+F1",       kw: "pin snipaste tietu jietu clip f1",             needPrev: false, run: () => SnipOcr.BeginSelect("pin") },
-            { icon: "🔍", color: "D97706", title: "框选离线 OCR 取字",       desc: "原生 WinRT OCR 识别中英文进剪贴板",   hotkey: "大写+O",        kw: "ocr text shibie quzi wenzi",                   needPrev: false, run: () => SnipOcr.BeginSelect("ocr") },
-            { icon: "⌫", color: "64748B", title: "关闭全部屏幕贴图",        desc: "一键清除所有置顶贴图悬浮窗",          hotkey: "",              kw: "pin close clear tietu guanbi",                 needPrev: false, run: () => SnipOcr.CloseAllPins() },
-            { icon: ".*", color: "4F46E5", title: "正则生成器",              desc: "批量词生成 AND / OR 正则并复制",      hotkey: "Alt+Shift+R",   kw: "regex zhengze shengcheng",                     needPrev: false, run: () => RegexGen.Open() },
-            { icon: "📌", color: "0EA5E9", title: "窗口置顶 / 取消置顶",     desc: "切换上一个活动窗口 AlwaysOnTop",      hotkey: "大写+T",        kw: "top topmost pin zhiding chuangkou",            needPrev: true,  run: () => Nav.ToggleAlwaysOnTop() },
-            { icon: "◈", color: "0284C7", title: "还原窗口透明度 (100%)",   desc: "清除上一个活动窗口透明效果",          hotkey: "大写+中键",     kw: "alpha opacity transparent touming",            needPrev: true,  run: () => Nav.ResetAlpha() },
-            { icon: "🔇", color: "EF4444", title: "切换麦克风静音",          desc: "静音 / 开启系统默认录音与通信麦",     hotkey: "大写+Q",        kw: "mic mute audio maikefeng jingyin",             needPrev: false, run: () => Nav.ToggleMicMute() },
-            { icon: "☕", color: "D97706", title: "切换防休眠 (保持亮屏)",   desc: "阻止系统休眠与自动息屏",              hotkey: "大写+A",        kw: "awake caffeine sleep fangxiumian liangping",   needPrev: false, run: () => Nav.ToggleAwake() },
-            { icon: "📷", color: "2563EB", title: "Windows 自带截图",        desc: "拉起系统截图工具 (ms-screenclip)",    hotkey: "大写+S",        kw: "screenshot snip clip jietu",                   needPrev: true,  run: () => Nav.ScreenClip() },
-            { icon: "💬", color: "0284C7", title: "手动抓取短信验证码",      desc: "通过 adb 读取手机最新短信验证码",     hotkey: "Ctrl+Alt+F9",   kw: "sms otp adb duanxin yanzhengma",               needPrev: false, run: () => Sms.Fetch(true) },
-            { icon: "📡", color: "0284C7", title: "开 / 关短信验证码监听",   desc: "后台定时轮询手机验证码",              hotkey: "Ctrl+Shift+F9", kw: "sms listen watch duanxin jianting",            needPrev: false, run: () => Sms.Toggle() },
-            { icon: "✍", color: "059669", title: "新建 Hugo 博文",          desc: "在博客目录执行 hugo new posts/...",   hotkey: "Ctrl+Shift+N",  kw: "hugo blog post bowen xinjian",                 needPrev: false, run: () => Basic.NewHugoPost() },
-            { icon: "{}", color: "6366F1", title: "修复剪贴板代码块",        desc: "剥离外层表格/引用包装并粘贴",         hotkey: "Ctrl+Alt+F7",   kw: "code block markdown xiufu daimakuai",          needPrev: true,  run: () => Basic.FixCodeBlock() },
-            { icon: "📶", color: "EA580C", title: "重置 AX211 网卡",         desc: "提权运行 fix_wifi.bat 修复网络",      hotkey: "Ctrl+Shift+F8", kw: "wifi network reset wangluo wangka",            needPrev: false, run: () => Basic.FixWifi() },
-            { icon: "🖱", color: "64748B", title: "设置鼠标连点间隔",        desc: "修改 大写+V 连点毫秒间隔",            hotkey: "大写+M",        kw: "click autoclick interval liandian",            needPrev: false, run: () => Nav.SetClickInterval() },
-            { icon: "📅", color: "0D9488", title: "复制今日日期",            desc: "复制 YYYY/MM/DD 到剪贴板",            hotkey: "大写+.",        kw: "date today riqi jintian",                      needPrev: false, run: () => this.CopyVal(A_YYYY "/" A_MM "/" A_DD, "已复制日期") },
-            { icon: "🕒", color: "0D9488", title: "复制当前时间",            desc: "复制 HH:MM:SS 到剪贴板",              hotkey: "大写+I",        kw: "time now shijian",                             needPrev: false, run: () => this.CopyVal(A_Hour ":" A_Min ":" A_Sec, "已复制时间") },
-            { icon: "⚙", color: "475569", title: "打开 config.ahk",         desc: "编辑 ye 模块开关与配置参数",          hotkey: "",              kw: "config settings peizhi",                       needPrev: false, run: () => Run(A_ScriptDir "\config.ahk") },
-            { icon: "📁", color: "D97706", title: "打开 ye 脚本目录",        desc: "在资源管理器中打开项目文件夹",        hotkey: "",              kw: "folder dir explorer mulu wenjianjia",          needPrev: false, run: () => Run('explorer.exe "' A_ScriptDir '"') },
-            { icon: "↻", color: "0D9488", title: "重载 ye 脚本",            desc: "重新加载所有模块与配置",              hotkey: "Ctrl+Alt+R",    kw: "reload restart chongzai",                      needPrev: false, run: () => Reload() }
+            { id: "Indicator.Toggle", icon: "⇄", color: "39C5BB", title: "切换 Life / Work 模式",   desc: "切换状态图标和 Win+2/3 程序组", hotkey: "Ctrl+Alt+F11", kw: "mode life work indicator qiehuan moshi 恢复布局",       needPrev: false, run: () => Indicator.Toggle() },
+            { id: "Indicator.Life", icon: "🌴", color: "39C5BB", title: "切换到 Life 模式",  desc: "使用 Life 模式的程序组", hotkey: "lf",           kw: "lf life mode layout qiehuan",                 needPrev: false, run: () => Indicator.SetMode("life", true) },
+            { id: "Indicator.Work", icon: "🐱", color: "FF6B35", title: "切换到 Work 模式",  desc: "使用 Work 模式的程序组", hotkey: "wk",           kw: "wk work mode layout qiehuan",                 needPrev: false, run: () => Indicator.SetMode("work", true) },
+            { id: "Layout.Life", icon: "💾", color: "39C5BB", title: "保存当前布局为 Life",     desc: "将当前所有可见窗口直接保存为 life 布局", hotkey: "sfl",        kw: "sfl save life layout baocun buju",             needPrev: false, run: () => Layout.Save("life") },
+            { id: "Layout.Work", icon: "💾", color: "FF6B35", title: "保存当前布局为 Work",     desc: "将当前所有可见窗口直接保存为 work 布局", hotkey: "sfw",        kw: "sfw save work layout baocun buju",             needPrev: false, run: () => Layout.Save("work") },
+            { id: "Layout.Manager", icon: "▦", color: "0D9488", title: "工作区窗口布局管理",      desc: "管理、预览、恢复或删除已保存的桌面布局", hotkey: "Layout",      kw: "layout workspace window buju paiban chuangkou", needPrev: false, run: () => Layout.OpenManager() },
+            { id: "Layout.Save", icon: "💾", color: "2563EB", title: "保存当前桌面布局快照",    desc: "自定义名称记录所有可见窗口的位置与状态", hotkey: "Save", alias: "sf", kw: "sf layout save snapshot baocun buju kuaizhao",     needPrev: false, run: () => Layout.SavePrompt() },
+            { id: "Layout.Left", icon: "◧", color: "0284C7", title: "窗口贴靠: 左半屏",        desc: "将上一个活动窗口精准对齐到左半屏",     hotkey: "Left 50%",    kw: "snap left half fenping zuobanping buju",        needPrev: true,  run: () => Layout.SnapActive(0, 0, 0.5, 1, "左半屏") },
+            { id: "Layout.Right", icon: "◨", color: "0284C7", title: "窗口贴靠: 右半屏",        desc: "将上一个活动窗口精准对齐到右半屏",     hotkey: "Right 50%",   kw: "snap right half fenping youbanping buju",       needPrev: true,  run: () => Layout.SnapActive(0.5, 0, 0.5, 1, "右半屏") },
+            { id: "Layout.Center", icon: "▣", color: "0284C7", title: "窗口贴靠: 居中大窗",      desc: "将上一个活动窗口居中并设为 76%×84%",   hotkey: "Center",      kw: "snap center juzhong fenping buju",              needPrev: true,  run: () => Layout.SnapActive(0.12, 0.08, 0.76, 0.84, "居中大窗") },
+            { id: "Layout.Max", icon: "❐", color: "0284C7", title: "窗口最大化 / 还原",       desc: "切换上一个活动窗口的最大化状态",       hotkey: "Max",         kw: "maximize restore zuidahua huanyuan chuangkou",  needPrev: true,  run: () => Layout.ToggleMaximizeActive() },
+            { id: "Layout.Next", icon: "⇄", color: "0284C7", title: "窗口移到下一块显示器",    desc: "保持相对比例跨屏移动上一个活动窗口",   hotkey: "Next Mon",    kw: "monitor screen next kuaping xianshiqi",         needPrev: true,  run: () => Layout.MoveActiveToNextMonitor() },
+            { id: "PortCheck.Open", icon: "⚡", color: "2563EB", title: "端口占用查询",            desc: "查端口/进程详情与命令行，支持一键强杀", hotkey: "Alt+Shift+P",   kw: "port netstat pid kill duankou",                needPrev: false, run: () => PortCheck.Open() },
+            { id: "ShutdownTimer.Open", icon: "⏰", color: "7C3AED", title: "定时关机 / 重启",         desc: "支持倒计时 (30min) 与指定时间 (23:30)", hotkey: "大写+F4",       kw: "shutdown reboot timer guanji chongqi dingshi", needPrev: false, run: () => ShutdownTimer.Open() },
+            { id: "ShutdownTimer.Cancel", icon: "⏹", color: "EF4444", title: "取消定时关机",            desc: "执行 shutdown -a 撤销计划任务",       hotkey: "shutdown -a",   kw: "shutdown cancel abort quxiao guanji",          needPrev: false, run: () => ShutdownTimer.CancelTask() },
+            { id: "SnipOcr.Pin", icon: "✂", color: "0D9488", title: "框选贴图 (Pin 置顶)",     desc: "框选屏幕区域钉成可缩放置顶悬浮窗",    hotkey: "大写+F1",       kw: "pin snipaste tietu jietu clip f1",             needPrev: false, run: () => SnipOcr.BeginSelect("pin") },
+            { id: "SnipOcr.Ocr", icon: "🔍", color: "D97706", title: "框选离线 OCR 取字",       desc: "原生 WinRT OCR 识别中英文进剪贴板",   hotkey: "大写+O",        kw: "ocr text shibie quzi wenzi",                   needPrev: false, run: () => SnipOcr.BeginSelect("ocr") },
+            { id: "SnipOcr.Clear", icon: "⌫", color: "64748B", title: "关闭全部屏幕贴图",        desc: "一键清除所有置顶贴图悬浮窗",          hotkey: "",              kw: "pin close clear tietu guanbi",                 needPrev: false, run: () => SnipOcr.CloseAllPins() },
+            { id: "RegexGen.Open", icon: ".*", color: "4F46E5", title: "正则生成器",              desc: "批量词生成 AND / OR 正则并复制",      hotkey: "Alt+Shift+R",   kw: "regex zhengze shengcheng",                     needPrev: false, run: () => RegexGen.Open() },
+            { id: "Nav.Top", icon: "📌", color: "0EA5E9", title: "窗口置顶 / 取消置顶",     desc: "切换上一个活动窗口 AlwaysOnTop",      hotkey: "大写+T",        kw: "top topmost pin zhiding chuangkou",            needPrev: true,  run: () => Nav.ToggleAlwaysOnTop() },
+            { id: "Nav.ResetAlpha", icon: "◈", color: "0284C7", title: "还原窗口透明度 (100%)",   desc: "大写+Alt+滚轮调节透明度，中键还原",          hotkey: "大写+Alt+中键",     kw: "alpha opacity transparent touming",            needPrev: true,  run: () => Nav.ResetAlpha() },
+            { id: "Nav.Mic", icon: "🔇", color: "EF4444", title: "切换麦克风静音",          desc: "静音 / 开启系统默认录音与通信麦",     hotkey: "大写+Q",        kw: "mic mute audio maikefeng jingyin",             needPrev: false, run: () => Nav.ToggleMicMute() },
+            { id: "Nav.Awake", icon: "☕", color: "D97706", title: "切换防休眠 (保持亮屏)",   desc: "阻止系统休眠与自动息屏",              hotkey: "大写+A",        kw: "awake caffeine sleep fangxiumian liangping",   needPrev: false, run: () => Nav.ToggleAwake() },
+            { id: "Nav.Clip", icon: "📷", color: "2563EB", title: "Windows 自带截图",        desc: "拉起系统截图工具 (ms-screenclip)",    hotkey: "大写+S",        kw: "screenshot snip clip jietu",                   needPrev: true,  run: () => Nav.ScreenClip() },
+            { id: "Sms.Fetch", icon: "💬", color: "0284C7", title: "手动抓取短信验证码",      desc: "通过 adb 读取手机最新短信验证码",     hotkey: "Ctrl+Alt+F9",   kw: "sms otp adb duanxin yanzhengma",               needPrev: false, run: () => Sms.Fetch(true) },
+            { id: "Sms.Listen", icon: "📡", color: "0284C7", title: "开 / 关短信验证码监听",   desc: "后台定时轮询手机验证码",              hotkey: "Ctrl+Shift+F9", kw: "sms listen watch duanxin jianting",            needPrev: false, run: () => Sms.Toggle() },
+            { id: "Basic.Hugo", icon: "✍", color: "059669", title: "新建 Hugo 博文",          desc: "在博客目录执行 hugo new posts/...",   hotkey: "Ctrl+Shift+N",  kw: "hugo blog post bowen xinjian",                 needPrev: false, run: () => Basic.NewHugoPost() },
+            { id: "Basic.Code", icon: "{}", color: "6366F1", title: "修复剪贴板代码块",        desc: "剥离外层表格/引用包装并粘贴",         hotkey: "Ctrl+Alt+F7",   kw: "code block markdown xiufu daimakuai",          needPrev: true,  run: () => Basic.FixCodeBlock() },
+            { id: "Basic.Wifi", icon: "📶", color: "EA580C", title: "重置 AX211 网卡",         desc: "提权运行 fix_wifi.bat 修复网络",      hotkey: "Ctrl+Shift+F8", kw: "wifi network reset wangluo wangka",            needPrev: false, run: () => Basic.FixWifi() },
+            { id: "Nav.Interval", icon: "🖱", color: "64748B", title: "设置鼠标连点间隔",        desc: "修改 大写+V 连点毫秒间隔",            hotkey: "大写+M",        kw: "click autoclick interval liandian",            needPrev: false, run: () => Nav.SetClickInterval() },
+            { id: "Nav.Date", icon: "📅", color: "0D9488", title: "复制今日日期",            desc: "复制 YYYY/MM/DD 到剪贴板",            hotkey: "大写+.",        kw: "date today riqi jintian",                      needPrev: false, run: () => this.CopyVal(A_YYYY "/" A_MM "/" A_DD, "已复制日期") },
+            { id: "Nav.Time", icon: "🕒", color: "0D9488", title: "复制当前时间",            desc: "复制 HH:MM:SS 到剪贴板",              hotkey: "大写+I",        kw: "time now shijian",                             needPrev: false, run: () => this.CopyVal(A_Hour ":" A_Min ":" A_Sec, "已复制时间") },
+            { id: "Palette.Config", icon: "⚙", color: "475569", title: "打开 config.ahk",         desc: "编辑 ye 模块开关与配置参数",          hotkey: "",              kw: "config settings peizhi",                       needPrev: false, run: () => Run(A_ScriptDir "\config.ahk") },
+            { id: "Palette.Folder", icon: "📁", color: "D97706", title: "打开 ye 脚本目录",        desc: "在资源管理器中打开项目文件夹",        hotkey: "",              kw: "folder dir explorer mulu wenjianjia",          needPrev: false, run: () => Run('explorer.exe "' A_ScriptDir '"') },
+            { id: "Palette.Reload", icon: "↻", color: "0D9488", title: "重载 ye 脚本",            desc: "重新加载所有模块与配置",              hotkey: "Ctrl+Alt+R",    kw: "reload restart chongzai",                      needPrev: false, run: () => Reload() }
         ]
+
+        ; 仅有快捷键的功能只能点击右侧开关管理。
+        this.AddSwitch("Nav.Tap", "轻点切换大小写", "大写键", "caps lock tap")
+        this.AddSwitch("Nav.Move", "方向移动与行首行尾", "大写+H/J/K/L/0/4", "move hjkl")
+        this.AddSwitch("Nav.Jump", "跳到文末或文首", "大写+G/GG", "jump gg")
+        this.AddSwitch("Nav.LeftClick", "鼠标左键单击", "大写+F", "left click")
+        this.AddSwitch("Nav.RightClick", "鼠标右键单击", "大写+E", "right click")
+        this.AddSwitch("Nav.AutoClick", "鼠标连点", "大写+V", "autoclick liandian")
+        this.AddSwitch("Nav.Center", "鼠标归中", "大写+R", "mouse center")
+        this.AddSwitch("Nav.Copy", "复制选区", "大写+Y", "copy")
+        this.AddSwitch("Nav.Paste", "粘贴", "大写+P", "paste")
+        this.AddSwitch("Nav.Alpha", "调节窗口透明度", "大写+Alt+滚轮", "alpha opacity touming")
+        this.AddSwitch("Nav.Brightness", "调节屏幕亮度", "大写+; / '", "brightness liangdu")
+        this.AddSwitch("Nav.Volume", "调节系统音量", "大写+[ / ]", "volume yinliang")
+        this.AddSwitch("Nav.Kill", "双击强杀当前窗口", "大写+X", "kill")
+        this.AddSwitch("Basic.Scroll", "横向滚动", "Alt+滚轮", "horizontal scroll")
+        this.AddSwitch("Basic.Undo", "撤销", "Alt+Backspace", "undo")
+        this.AddSwitch("Basic.Redo", "重做", "Alt+Y", "redo")
+        this.AddSwitch("Basic.FixedClick", "点击固定坐标", "Alt+; / '", "click")
+        this.AddSwitch("Basic.WinX", "打开系统快捷菜单", "Alt+U", "win x")
+        this.AddSwitch("Basic.Close", "关闭当前窗口", "Alt+4", "close")
+        for key in Config.Apps["life"]
+            this.AddSwitch("AppSwitch.Switch" key, "按模式切换程序 " key, "Win+" key, "app switch")
+        this.AddTool("Palette.Calc", "行内计算器", "=", "calc jisuan")
+        this.AddTool("Palette.Timestamp", "时间戳转换", "ts", "timestamp")
+        this.AddTool("Palette.Base64", "Base64 编解码", "b64 / b64d", "base64")
+        this.AddTool("Palette.Url", "URL 编解码", "url / urld", "url")
+    }
+
+    static AddTool(id, title, syntax, kw) {
+        prefix := StrSplit(syntax, " ")[1]
+        this.commands.Push({id: id, title: title, hotkey: syntax, kw: kw, icon: "⌨", prefix: prefix
+                          , color: "0D9488", desc: "回车在搜索框填入 " prefix})
+    }
+
+    static AddSwitch(id, title, hotkey, kw) {
+        this.commands.Push({id: id, title: title, hotkey: hotkey, kw: kw, icon: "⚙"
+                          , color: "64748B", desc: "使用快捷键操作 · 点击右侧开关禁用"})
     }
 
     static Toggle() {
@@ -161,6 +202,7 @@ class Palette {
 
         this.gui          := g
         this.edSearch     := ed
+        this.disabledOnly := false
         this.imeComposing := false
         this.hoverIdx     := 0
         this.scrollTop    := 1
@@ -256,7 +298,7 @@ class Palette {
         ; 3. 结果卡片列表 (双行布局: 图标 + 粗体标题 / 浅灰副标题 + 右侧键帽热键)
         cnt := this.items.Length
         if (cnt = 0) {
-            Gdip.DrawText(L, "未找到匹配的命令或算式", 0xFF94A3B8
+            Gdip.DrawText(L, this.disabledOnly ? "没有符合条件的已禁用功能" : "未找到匹配的命令或算式", 0xFF94A3B8
                         , this.padX, this.listTop, w - this.padX * 2, this.rowH
                         , "Microsoft YaHei", 13 * s, 0, 1, 1)
         } else {
@@ -298,6 +340,20 @@ class Palette {
                 icoPx   := (icoFont = "Consolas") ? (13 * s) : (15 * s)
                 Gdip.DrawText(L, icoCh, Gdip.Argb(icoCol, 240), icoX, icoY, icoBox, icoBox, icoFont, icoPx, 1, 1, 1)
 
+                hasSwitch := this.HasSwitch(item)
+                enabled := !hasSwitch || Features.Enabled(item.id)
+                if hasSwitch {
+                    sx := this.SwitchLeft(), sy := cardY + (cardH - 18 * s) / 2
+                    this.DrawSwitch(L, sx, sy, enabled)
+                    cardW := sx - cardX
+                    if this.HasLayoutSwitch(item) {
+                        lx := this.LayoutSwitchLeft()
+                        this.DrawSwitch(L, lx, sy, Layout.restoreOnSwitch)
+                        Gdip.DrawText(L, "恢复布局", 0xFF475569, lx - 62*s, sy, 56*s, 18*s, "Microsoft YaHei", 11*s, 0, 2, 1)
+                        Gdip.DrawText(L, "启用", 0xFF475569, sx - 37*s, sy, 31*s, 18*s, "Microsoft YaHei", 11*s, 0, 2, 1)
+                        cardW := lx - 62*s - cardX
+                    }
+                }
                 ; 右侧键帽徽章 (kbd pill)
                 hkW := 0
                 if (item.hotkey != "") {
@@ -314,9 +370,12 @@ class Palette {
                 ; 标题 + 副标题 (PowerToys 双行层次)
                 tx := icoX + icoBox + Round(13 * s)
                 tw := cardX + cardW - tx - (hkW > 0 ? hkW + Round(22 * s) : Round(14 * s))
-                Gdip.DrawText(L, item.title, 0xFF18181B, tx, cardY + Round(5 * s),  tw, Round(21 * s)
+                Gdip.DrawText(L, item.title, enabled ? 0xFF18181B : 0xFF71717A, tx, cardY + Round(5 * s),  tw, Round(21 * s)
                             , "Microsoft YaHei", 13.5 * s, isSel ? 1 : 0, 0, 1)
-                Gdip.DrawText(L, item.desc,  0xFF71717A, tx, cardY + Round(27 * s), tw, Round(17 * s)
+                desc := item.desc
+                if item.HasOwnProp("id") && (item.id = "Indicator.Life" || item.id = "Indicator.Work")
+                    desc .= Layout.restoreOnSwitch ? "，恢复同名布局" : "，保持当前窗口布局"
+                Gdip.DrawText(L, enabled ? desc : "已禁用 · 点击右侧开关重新启用", 0xFF71717A, tx, cardY + Round(27 * s), tw, Round(17 * s)
                             , "Microsoft YaHei", 11.0 * s, 0, 0, 1)
             }
 
@@ -335,9 +394,13 @@ class Palette {
         ; 5. 底部分割线 + 轻量提示
         ftY := h - this.footerH - Round(2 * s)
         Gdip.DrawLine(L, 0xFFEAECEF, Max(1.0, 1.0 * s), this.padX, ftY, w - this.padX, ftY)
-        hintTxt := "大写+jk/g/gg 或 ↑↓ 选行   ·   Enter 执行   ·   =算式  ts 时间戳  b64/url   ·   Esc 关闭"
-        Gdip.DrawText(L, hintTxt, 0xFF8B95A5, this.padX, ftY + Round(2 * s), w - this.padX * 2, this.footerH - Round(2 * s)
-                    , "Microsoft YaHei", 10.0 * s, 0, 0, 1)
+        hintTxt := "↑↓ 选行   ·   回车或双击执行命令   ·   点击右侧开关启用或禁用   ·   Esc 关闭"
+        Gdip.DrawText(L, hintTxt, 0xFF64748B, this.padX, ftY, w - this.padX * 2 - 106*s, this.footerH
+                    , "Microsoft YaHei", 11 * s, 0, 0, 1)
+        filterX := w - this.padX - 100*s
+        Gdip.FillRoundRect(L, 0xFFE0F2F1, filterX, ftY + 3*s, 100*s, this.footerH - 6*s, 6*s)
+        Gdip.DrawText(L, this.disabledOnly ? "显示全部" : "查看已禁用", 0xFF0F766E, filterX, ftY, 100*s, this.footerH
+                    , "Microsoft YaHei", 11 * s, 1, 1, 1)
 
         ; 一次性 BitBlt 到窗口 DC (仅重绘非 Edit 区域, 零闪烁)
         if (!IsObject(this.gui) || !IsObject(L))
@@ -432,15 +495,75 @@ class Palette {
         }
     }
 
+    static DrawSwitch(L, x, y, enabled) {
+        s := this.dpiScale
+        Gdip.FillRoundRect(L, enabled ? 0xFF0D9488 : 0xFF94A3B8, x, y, 34*s, 18*s, 9*s)
+        Gdip.FillEllipse(L, 0xFFFFFFFF, x + (enabled ? 18 : 2)*s, y + 2*s, 14*s, 14*s)
+    }
+
+    ; hotkey 字段也展示 wk、Save 等命令名。按实际绑定判断，轻点由 F13 松开事件单独处理。
+    static HasSwitch(item) {
+        return item.HasOwnProp("id") && (Features.bindings.Has(item.id) || item.id = "Nav.Tap")
+    }
+
+    static HasLayoutSwitch(item) {
+        return item.HasOwnProp("id") && item.id = "Indicator.Toggle" && Config.Modules.Get("Layout", false)
+    }
+
+    static LayoutSwitchLeft() => this.SwitchLeft() - 84*this.dpiScale
+
+    static IsLayoutHit(idx, px) {
+        return this.HasLayoutSwitch(this.items[idx]) && px >= this.LayoutSwitchLeft() - 62*this.dpiScale
+            && px <= this.LayoutSwitchLeft() + 38*this.dpiScale
+    }
+
+    static SwitchLeft() => this.winW - Round(62 * this.dpiScale)
+
+    static IsSwitchHit(idx, px) {
+        return this.HasSwitch(this.items[idx]) && px >= this.SwitchLeft() - 4*this.dpiScale
+            && px <= this.SwitchLeft() + 38*this.dpiScale
+    }
+
+    static ToggleItem(item) {
+        if !this.HasSwitch(item)
+            return
+        try Features.Toggle(item.id)
+        catch as e {
+            ShowTip("功能开关更新失败：" e.Message, 2500, "FF4D4F")
+            return
+        }
+        if this.disabledOnly
+            this.Refresh()
+        else
+            this.Paint()
+    }
+
     static OnLButtonDown(wParam, lParam, msg, hwnd) {
         if (!IsObject(this.gui) || hwnd != this.gui.Hwnd)
             return
+        px := lParam & 0xFFFF
         py := (lParam >> 16) & 0xFFFF
         if (py >= 0x8000)
             py -= 0x10000
+        if (py >= this.winH - this.footerH - Round(2*this.dpiScale)
+         && px >= this.winW - this.padX - 100*this.dpiScale && px <= this.winW - this.padX) {
+            this.disabledOnly := !this.disabledOnly
+            this.edSearch.Value := ""
+            this.Refresh()
+            this.edSearch.Focus()
+            return 0
+        }
         hit := this.HitTestRow(py)
         if (hit > 0) {
-            this.SetSelected(hit)
+            if this.IsLayoutHit(hit, px) {
+                try Layout.ToggleRestoreOnSwitch()
+                catch as e
+                    ShowTip("布局设置保存失败：" e.Message, 2500, "FF4D4F")
+                this.Paint()
+            } else if this.IsSwitchHit(hit, px)
+                this.ToggleItem(this.items[hit])
+            else
+                this.SetSelected(hit)
             if IsObject(this.edSearch)
                 this.edSearch.Focus()
             return 0
@@ -455,6 +578,8 @@ class Palette {
             py -= 0x10000
         hit := this.HitTestRow(py)
         if (hit > 0) {
+            if this.IsSwitchHit(hit, lParam & 0xFFFF) || this.IsLayoutHit(hit, lParam & 0xFFFF)
+                return 0
             this.selIdx := hit
             SetTimer () => this.RunSelected(), -1
             return 0
@@ -503,7 +628,7 @@ class Palette {
         raw  := Trim(this.edSearch.Value)
         list := []
 
-        toolItems := this.EvalInlineTools(raw)
+        toolItems := this.disabledOnly ? [] : this.EvalInlineTools(raw)
         for it in toolItems
             list.Push(it)
 
@@ -517,8 +642,8 @@ class Palette {
                 qLow := StrLower(raw)
                 for cmd in pool {
                     sc := this.FuzzyScore(raw, cmd.title " " cmd.desc " " cmd.kw " " cmd.hotkey)
-                    ; 精确命中短命令别名 (如 sfl / sfw / cdl / cdw) 时置顶最高优先级
-                    if (cmd.hotkey != "" && StrLower(cmd.hotkey) = qLow)
+                    ; 精确匹配命令或别名优先于模糊匹配 (例如 sf 优先于 sfl / sfw)
+                    if (cmd.hotkey = qLow || (cmd.HasOwnProp("alias") && cmd.alias = qLow))
                         sc += 1000
                     if (sc > 0)
                         scored.Push({ score: sc, cmd: cmd })
@@ -548,9 +673,12 @@ class Palette {
     ; 合并静态命令 + 动态已保存的窗口布局 (搜布局名可直接一键恢复)
     static BuildCommandPool() {
         pool := []
-        for cmd in this.commands
-            pool.Push(cmd)
-        if Config.Modules.Get("Layout", false) {
+        for cmd in this.commands {
+            module := StrSplit(cmd.id, ".", , 2)[1]
+            if Config.Modules.Get(module, false) && (!this.disabledOnly || (this.HasSwitch(cmd) && !Features.Enabled(cmd.id)))
+                pool.Push(cmd)
+        }
+        if !this.disabledOnly && Config.Modules.Get("Layout", false) {
             for name in Layout.ListNames() {
                 pool.Push({
                     icon:     "▦",
@@ -579,6 +707,20 @@ class Palette {
             return
 
         item := this.items[idx]
+        if item.HasOwnProp("prefix") {
+            this.edSearch.Value := item.prefix " "
+            this.Refresh()
+            this.edSearch.Focus()
+            pos := StrLen(this.edSearch.Value)
+            SendMessage(0xB1, pos, pos, this.edSearch.Hwnd) ; EM_SETSEL，光标移到末尾
+            return
+        }
+        if !item.HasOwnProp("run")
+            return
+        if this.HasSwitch(item) && !Features.Enabled(item.id) {
+            ShowTip("此功能已禁用，请先点击右侧开关启用", 1500)
+            return
+        }
         prev := this.prevHwnd
         this.Close()
 

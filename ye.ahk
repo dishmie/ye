@@ -39,8 +39,10 @@ A_HotkeyInterval        := Config.HotkeyRate.interval
 A_MaxHotkeysPerInterval := Config.HotkeyRate.maxPerInterval
 
 #Include lib\Gdip.ahk
+#Include lib\IndicatorArt.ahk
 #Include lib\Osd.ahk
 #Include lib\Util.ahk
+#Include lib\Features.ahk
 #Include modules\Indicator.ahk
 #Include modules\Nav.ahk
 #Include modules\AppSwitch.ahk
@@ -55,7 +57,8 @@ A_MaxHotkeysPerInterval := Config.HotkeyRate.maxPerInterval
 
 ; --- 托盘 ---
 try TraySetIcon(Config.Paths.trayIcon)
-Hotkey "^!r", (*) => Reload()
+Features.Load()
+Features.Bind("Palette.Reload", "^!r", (*) => Reload())
 
 ; --- 按开关启动模块 ---
 ; 名字 -> 类的映射; 加新模块时在这里和 config.ahk 各加一行即可

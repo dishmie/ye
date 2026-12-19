@@ -41,9 +41,7 @@ class ShutdownTimer {
     )
 
     static Start() {
-        HotIf (*) => Nav.capsDown
-        Hotkey "F4", (*) => this.Open()
-        HotIf()
+        Features.Bind("ShutdownTimer.Open", "F4", (*) => this.Open(), (*) => Nav.capsDown)
     }
 
     static Open() {

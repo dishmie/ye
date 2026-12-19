@@ -18,26 +18,26 @@ class Config {
         "ShutdownTimer", true, ; 定时关机/重启 GUI (大写键+F4)
         "SnipOcr",       true, ; 框选贴图 & 离线 OCR (大写键+F1 / O)
         "Layout",        true, ; 工作区窗口布局快照 & 快速分屏
-        "Palette",       true, ; 个人命令面板 (大写键+Space)
+        "Palette",       true, ; 个人命令面板 (大写键+Alt+Space)
         "Basic",         true  ; 零散基础热键 (滚轮/撤销/Hugo/网络修复等)
     )
 
     ; --- 指示灯 ---
     static Indicator := {
-        size:       30,          ; 主灯直径(px), 扇形半径随之变化
-        alpha:      225,         ; 0-255, 越小越透明
-        animMs:     220,         ; 切换模式时的颜色过渡时长(ms), 设 1 即近似无动画
+        size:       84,          ; 主图标尺寸(px)，过场随之缩放
+        alpha:      250,         ; 0-255, 越小越透明
+        animMs:     3200,        ; 模式过场时长(ms)，设 0 关闭所有状态动画
         colorLife:  "39C5BB",    ; 苍绿 (初音色)
         colorWork:  "FF6B35",    ; 琥珀橙
-        iconLife:   "",          ; 可选: Life 模式自定义 .ico/.png (留空则显示扇形主灯)
-        iconWork:   "",          ; 可选: Work 模式自定义 .ico/.png (留空则显示扇形主灯)
-        badgeSize:  22,          ; 状态徽章尺寸(px)
-        badgeGap:   5,           ; 状态徽章间距(px)
+        iconLife:   "",          ; 可选: .ico/.png 替换椰子树
+        iconWork:   "",          ; 可选: .ico/.png 替换打字小猫
+        badgeSize:  46,          ; 右侧竖排状态徽章尺寸(px)
+        badgeGap:   6,           ; 状态徽章间距(px)
         syncMs:     3000,        ; 同步硬件麦克风静音 & 任务栏定位的间隔(ms), 0=关闭
         ; 状态徽章配置:
-        ;   icon  - 自定义 .ico / .png 路径 (留空或文件不存在时自动显示 emoji)
-        ;   emoji - 默认显示的 emoji / 符号
-        ;   color - 徽章边框 / emoji 着色 / OSD 主题色
+        ;   icon  - 自定义 .ico / .png 路径 (留空显示内置动画图标)
+        ;   emoji - 文字提示中的符号
+        ;   color - 徽章与 OSD 主题色
         badges: Map(
             "mic",      { icon: "", emoji: "🔇", color: "FF4D4F" },  ; 麦克风静音
             "awake",    { icon: "", emoji: "☕", color: "FFD166" },  ; 防休眠开启
@@ -49,6 +49,7 @@ class Config {
     ; --- 现代 GDI+ 浮层提示 / 进度条 (替代原生 ToolTip) ---
     static Osd := {
         enabled:      true,      ; false = 退回原生 ToolTip
+        scale:        1.35,      ; 文字提示与进度条的整体缩放
         alpha:        238,       ; 浮层不透明度 (0-255)
         fadeMs:       160,       ; 消失淡出时长(ms)
         bottomOffset: 88         ; 距离任务栏上沿的高度(px)
@@ -74,12 +75,13 @@ class Config {
 
     ; --- 窗口布局快照 ---
     static Layout := {
-        autoOnModeSwitch:       true,  ; 切换 Life/Work 时, 若存在同名布局则自动恢复
+        autoOnModeSwitch:       true,  ; 自动恢复同名布局的初始值，菜单设置优先
         minimizeOthersOnSwitch: true   ; 恢复布局时自动最小化无关窗口 (一键清场)
     }
 
     ; --- 导航/鼠标/窗口 ---
     static Nav := {
+        tapMs:          200,   ; 大写键单独按下后在此时间内松开才切换大小写(ms)
         clickInterval:  50,    ; v 连点默认间隔(ms)
         clickEscape:    50,    ; 鼠标移动超过此距离(px)则停止连点
         doubleTapMs:    300,   ; gg 判定为双击的时间窗(ms)

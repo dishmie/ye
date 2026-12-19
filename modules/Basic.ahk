@@ -24,22 +24,22 @@ class Basic {
         ; --- 滚轮 / 编辑 ---
         ; 用 ! 前缀匹配 (走"逻辑"Alt 状态) + Send 带 {Blind} (不释放 Alt)。
         ; 切勿改成读物理态 (GetKeyState "P") 或裸热键 + HotIf 门禁 —— 见下方实证。
-        Hotkey "!WheelUp",   (*) => Send("{Blind}{WheelLeft}")
-        Hotkey "!WheelDown", (*) => Send("{Blind}{WheelRight}")
+        Features.Bind("Basic.Scroll", "!WheelUp", (*) => Send("{Blind}{WheelLeft}"))
+        Features.Bind("Basic.Scroll", "!WheelDown", (*) => Send("{Blind}{WheelRight}"))
 
-        Hotkey "!Backspace",  (*) => Send("^z")
-        Hotkey "!y",          (*) => Send("^y")
+        Features.Bind("Basic.Undo", "!Backspace", (*) => Send("^z"))
+        Features.Bind("Basic.Redo", "!y", (*) => Send("^y"))
 
         ; --- 杂项 ---
-        Hotkey "!;", (*) => Click(2850, 904)
-        Hotkey "!'", (*) => Click(2850, 904)
-        Hotkey "!u", (*) => Send("#x")
-        Hotkey "!4", (*) => Send("!{F4}")
+        Features.Bind("Basic.FixedClick", "!;", (*) => Click(2850, 904))
+        Features.Bind("Basic.FixedClick", "!'", (*) => Click(2850, 904))
+        Features.Bind("Basic.WinX", "!u", (*) => Send("#x"))
+        Features.Bind("Basic.Close", "!4", (*) => Send("!{F4}"))
 
         ; --- 业务 ---
-        Hotkey "^+n",  (*) => this.NewHugoPost()
-        Hotkey "^+F8", (*) => this.FixWifi()
-        Hotkey "^!F7", (*) => this.FixCodeBlock()
+        Features.Bind("Basic.Hugo", "^+n", (*) => this.NewHugoPost())
+        Features.Bind("Basic.Wifi", "^+F8", (*) => this.FixWifi())
+        Features.Bind("Basic.Code", "^!F7", (*) => this.FixCodeBlock())
     }
 
     ; --------------------------------------------------------------------------

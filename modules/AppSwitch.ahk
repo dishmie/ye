@@ -11,7 +11,7 @@
 class AppSwitch {
     static Start() {
         for key, _ in Config.Apps["life"]
-            Hotkey "$#" key, this.Handler(key)
+            Features.Bind("AppSwitch.Switch" key, "$#" key, this.Handler(key))
     }
 
     static Handler(key) {

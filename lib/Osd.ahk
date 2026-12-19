@@ -104,6 +104,10 @@ class Osd {
     }
 
     static AllocCanvas(w, h) {
+        ; 用原始尺寸排版，在放大的画布上直接绘制矢量图形与文字。
+        scale := Config.Osd.scale
+        w := Ceil(w * scale)
+        h := Ceil(h * scale)
         if IsObject(this.layered) {
             if (this.layered.w = w && this.layered.h = h)
                 return this.layered
@@ -111,6 +115,8 @@ class Osd {
             this.layered := ""
         }
         this.layered := Gdip.CreateLayered(w, h)
+        DllCall("gdiplus\GdipScaleWorldTransform", "Ptr", this.layered.g
+              , "Float", scale, "Float", scale, "Int", 0)
         return this.layered
     }
 

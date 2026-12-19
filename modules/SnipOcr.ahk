@@ -38,10 +38,8 @@ class SnipOcr {
         this.BindMessages()
         OnExit((*) => SnipOcr.CleanupAll())
 
-        HotIf (*) => Nav.capsDown
-        Hotkey "F1", (*) => this.BeginSelect("pin")
-        Hotkey "o",  (*) => this.BeginSelect("ocr")
-        HotIf()
+        Features.Bind("SnipOcr.Pin", "F1", (*) => this.BeginSelect("pin"), (*) => Nav.capsDown)
+        Features.Bind("SnipOcr.Ocr", "o", (*) => this.BeginSelect("ocr"), (*) => Nav.capsDown)
     }
 
     static BindMessages() {

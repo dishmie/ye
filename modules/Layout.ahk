@@ -11,7 +11,7 @@
 ;      - 左半屏 / 右半屏 / 居中大窗 (76%×84%) / 最大化切换 / 移到下一块显示器
 ;
 ; 入口:
-;   命令面板 (大写键+Space) 搜「布局 / 分屏 / 左半屏 / 右半屏 / 居中 / 跨屏」即可调用
+;   命令面板 (大写键+Alt+Space) 搜「布局 / 分屏 / 左半屏 / 右半屏 / 居中 / 跨屏」即可调用
 ; ==============================================================================
 
 class Layout {
@@ -32,13 +32,21 @@ class Layout {
         "SysShadow", true
     )
 
+    static restoreOnSwitch := false
+
     static Start() {
-        ; 入口统一通过 Palette 命令面板与 Indicator 模式联动触发, 不额外抢占全局热键
+        this.restoreOnSwitch := IniRead(Features.path, "Layout", "RestoreOnSwitch", Config.Layout.autoOnModeSwitch) = 1
+    }
+
+    static ToggleRestoreOnSwitch() {
+        IniWrite(!this.restoreOnSwitch, Features.path, "Layout", "RestoreOnSwitch")
+        this.restoreOnSwitch := !this.restoreOnSwitch
     }
 
     ; 供 Indicator.Toggle() 在切换 Life/Work 时联动调用
     static OnModeChanged(mode) {
-        if !Config.Layout.autoOnModeSwitch
+        ; 异步调用时再核对模式及开关，避免快速切换时恢复过期布局。
+        if !this.restoreOnSwitch || mode != Indicator.Mode
             return
         if this.HasLayout(mode)
             this.Restore(mode, Config.Layout.minimizeOthersOnSwitch)

@@ -30,7 +30,7 @@
 ;   . / i              插入日期 / 时间
 ;   y / p              复制 / 粘贴
 ;   t                  置顶 / 取消置顶当前窗口
-;   滚轮 / 中键        调节当前窗口透明度 / 还原 100%
+;   Alt+滚轮 / Alt+中键 调节当前窗口透明度 / 还原 100%
 ;   ; / '              降低 / 提高屏幕亮度 (内置屏 WMI + 外接屏 DDC/CI)
 ;   [ / ]              降低 / 提高系统音量
 ;   s                  Windows 自带截图 (Win+Shift+S)
@@ -41,9 +41,9 @@
 
 class Nav {
     static capsDown := false
-    static capsUsed := false     ; F13 期间是否触发过非键盘热键 (如滚轮), 防止松手误切大小写
-    static altHeld  := false     ; F13 期间 Alt 的唯一真相来源 (OS 层已被吞掉)
-    static ctrlHeld := false
+    static capsUsed := false
+    static pressedAt := 0
+    static altHeld := 0          ; 被拦截的 Alt，左键为 1，右键为 2
     static clickInterval := 0
     static lastG := 0
     static awake := false
@@ -69,87 +69,87 @@ class Nav {
     static Start() {
         this.clickInterval := Config.Nav.clickInterval
 
-        ; --- F13 主键 ---
-        Hotkey "*F13", (*) => this.HoldF13()
+        Hotkey "*F13",    (*) => this.PressF13()
+        Hotkey "*F13 up", (*) => this.ReleaseF13()
 
-        ; --- F13 按住期间生效的热键 ---
+        ; 先按 Alt 再按 F13 时，系统已收到 Alt 按下，须让松开事件也通过。
         HotIf (*) => Nav.capsDown
+        Hotkey "*LAlt",    (*) => this.SetAlt(1, true)
+        Hotkey "*RAlt",    (*) => this.SetAlt(2, true)
+        HotIf (*) => Nav.altHeld & 1
+        Hotkey "*LAlt up", (*) => this.SetAlt(1, false)
+        HotIf (*) => Nav.altHeld & 2
+        Hotkey "*RAlt up", (*) => this.SetAlt(2, false)
 
-        ; Alt 吞噬 (注意: 没有 ~, 这是整个方案的关键)
-        Hotkey "*LAlt",    (*) => this.SetAlt(true)
-        Hotkey "*LAlt up", (*) => this.SetAlt(false)
-        Hotkey "*RAlt",    (*) => this.SetAlt(true)
-        Hotkey "*RAlt up", (*) => this.SetAlt(false)
-
-        ; 导航: 四种组合统一由 Move() 在运行时判定
-        for key, dir in Map("k","Up", "j","Down", "h","Left", "l","Right"
-                          , "0","Home", "4","End")
-            Hotkey "*" key, this.MoveHandler(dir)
-        Hotkey "*g", (*) => this.MoveG()
-
-        ; 鼠标
-        Hotkey "f", (*) => Click("Left")
-        Hotkey "e", (*) => Click("Right")
-        Hotkey "v", (*) => this.AutoClick()
-        Hotkey "m", (*) => this.SetClickInterval()
-        Hotkey "r", (*) => MouseMove(A_ScreenWidth / 2, A_ScreenHeight / 2)
-
-        ; 文本
-        Hotkey ".", (*) => SendInput(A_YYYY "/" A_MM "/" A_DD)
-        Hotkey "i", (*) => SendInput(A_Hour ":" A_Min ":" A_Sec)
-        Hotkey "y", (*) => Send("^c")
-        Hotkey "p", (*) => Send("^v")
-
-        ; 窗口 & 系统
-        Hotkey "t",         (*) => this.ToggleAlwaysOnTop()
-        Hotkey "WheelUp",   (*) => this.AdjustAlpha(Config.Nav.alphaStep)
-        Hotkey "WheelDown", (*) => this.AdjustAlpha(-Config.Nav.alphaStep)
-        Hotkey "MButton",   (*) => this.ResetAlpha()
-        Hotkey ";",         (*) => this.AdjustBrightness(-Config.Nav.brightnessStep)
-        Hotkey "'",         (*) => this.AdjustBrightness(Config.Nav.brightnessStep)
-        Hotkey "[",         (*) => this.AdjustVolume(-Config.Nav.volumeStep)
-        Hotkey "]",         (*) => this.AdjustVolume(Config.Nav.volumeStep)
-        Hotkey "s",         (*) => this.ScreenClip()
-        Hotkey "q",         (*) => this.ToggleMicMute()
-        Hotkey "a",         (*) => this.ToggleAwake()
-        Hotkey "x",         (*) => this.KillActiveWindow()
-
+        ; 没有 Alt 时滚轮和中键保持原功能，但仍算组合操作。
+        HotIf (*) => Nav.capsDown && !Nav.HasAltChord()
+        for key in ["WheelUp", "WheelDown", "MButton"]
+            Hotkey "~" key, (*) => Nav.capsUsed := true
         HotIf()
 
-        ; --- Ctrl 自跟踪 (Ctrl 无菜单副作用, 保持 ~ 放行) ---
-        Hotkey "~*LCtrl",    (*) => this.ctrlHeld := true
-        Hotkey "~*RCtrl",    (*) => this.ctrlHeld := true
-        Hotkey "~*LCtrl up", (*) => this.SyncCtrl()
-        Hotkey "~*RCtrl up", (*) => this.SyncCtrl()
+        held := (*) => Nav.capsDown
+        for key, dir in Map("k","Up", "j","Down", "h","Left", "l","Right"
+                          , "0","Home", "4","End")
+            Features.Bind("Nav.Move", "*" key, this.MoveHandler(dir), held)
+        Features.Bind("Nav.Jump", "*g", (*) => this.MoveG(), held)
 
-        ; F13 之外误留的 Alt 状态兜底清理
-        ; (例: 先按 Alt 再按 F13, 然后先松 F13 再松 Alt)
-        Hotkey "~*LAlt up", (*) => this.ClearAltIfIdle()
-        Hotkey "~*RAlt up", (*) => this.ClearAltIfIdle()
+        ; 鼠标
+        Features.Bind("Nav.LeftClick", "f", (*) => Click("Left"), held)
+        Features.Bind("Nav.RightClick", "e", (*) => Click("Right"), held)
+        Features.Bind("Nav.AutoClick", "v", (*) => this.AutoClick(), held)
+        Features.Bind("Nav.Interval", "m", (*) => this.SetClickInterval(), held)
+        Features.Bind("Nav.Center", "r", (*) => MouseMove(A_ScreenWidth / 2, A_ScreenHeight / 2), held)
+
+        ; 文本
+        Features.Bind("Nav.Date", ".", (*) => SendInput(A_YYYY "/" A_MM "/" A_DD), held)
+        Features.Bind("Nav.Time", "i", (*) => SendInput(A_Hour ":" A_Min ":" A_Sec), held)
+        Features.Bind("Nav.Copy", "y", (*) => Send("^c"), held)
+        Features.Bind("Nav.Paste", "p", (*) => Send("^v"), held)
+
+        ; 窗口 & 系统
+        Features.Bind("Nav.Top", "t", (*) => this.ToggleAlwaysOnTop(), held)
+        Features.Bind("Nav.Brightness", ";", (*) => this.AdjustBrightness(-Config.Nav.brightnessStep), held)
+        Features.Bind("Nav.Brightness", "'", (*) => this.AdjustBrightness(Config.Nav.brightnessStep), held)
+        Features.Bind("Nav.Volume", "[", (*) => this.AdjustVolume(-Config.Nav.volumeStep), held)
+        Features.Bind("Nav.Volume", "]", (*) => this.AdjustVolume(Config.Nav.volumeStep), held)
+        Features.Bind("Nav.Clip", "s", (*) => this.ScreenClip(), held)
+        Features.Bind("Nav.Mic", "q", (*) => this.ToggleMicMute(), held)
+        Features.Bind("Nav.Awake", "a", (*) => this.ToggleAwake(), held)
+        Features.Bind("Nav.Kill", "x", (*) => this.KillActiveWindow(), held)
+
+        ; F13 先按时 Alt 已被吞，Alt 先按时匹配 ! 前缀。
+        chord := (*) => Nav.HasAltChord()
+        for prefix in ["", "!"] {
+            Features.Bind("Nav.Alpha", prefix "WheelUp", (*) => this.AdjustAlpha(Config.Nav.alphaStep), chord)
+            Features.Bind("Nav.Alpha", prefix "WheelDown", (*) => this.AdjustAlpha(-Config.Nav.alphaStep), chord)
+            Features.Bind("Nav.ResetAlpha", prefix "MButton", (*) => this.ResetAlpha(), chord)
+        }
     }
 
-    static HoldF13() {
+    static PressF13() {
+        if this.capsDown     ; 忽略键盘自动重复，不重置计时
+            return
+        this.pressedAt := A_TickCount
+        this.capsUsed := GetKeyState("Alt") || GetKeyState("Ctrl") || GetKeyState("Shift")
+                      || GetKeyState("LWin") || GetKeyState("RWin")
         this.capsDown := true
-        this.capsUsed := false
-        KeyWait "F13"
+    }
+
+    static ReleaseF13() {
+        tap := this.capsDown && !this.capsUsed && A_PriorKey = "F13"
+            && (A_TickCount - this.pressedAt <= Config.Nav.tapMs)
         this.capsDown := false
-        this.altHeld  := false        ; 松开 F13 时清账, 避免状态残留
-        if (A_PriorKey = "F13" && !this.capsUsed)
+        this.altHeld := 0
+        if tap && Features.Enabled("Nav.Tap")
             SetCapsLockState(GetKeyState("CapsLock", "T") ? "Off" : "On")
     }
 
-    static SetAlt(down) {
-        this.altHeld := down
+    static SetAlt(mask, down) {
+        this.capsUsed := true
+        this.altHeld := down ? (this.altHeld | mask) : (this.altHeld & ~mask)
     }
 
-    static SyncCtrl() {
-        this.ctrlHeld := GetKeyState("LCtrl") || GetKeyState("RCtrl")
-    }
-
-    static ClearAltIfIdle() {
-        if !this.capsDown
-            this.altHeld := false
-    }
+    static HasAltChord() => this.capsDown && (this.altHeld || GetKeyState("Alt"))
 
     ; 闭包工厂: 避免在 for 循环里直接捕获变量导致全部指向最后一项
     static MoveHandler(dir) {
@@ -170,9 +170,8 @@ class Nav {
             }
         }
 
-        ; Alt 已被吞, OS 层读不到, altHeld 就是唯一依据。
-        ; Ctrl 是放行的, 直接读实时状态最准 (ctrlHeld 仅作兜底)。
-        alt  := this.altHeld
+        ; Ctrl 始终放行，按系统当前状态判断。
+        alt  := this.HasAltChord()
         ctrl := GetKeyState("LCtrl") || GetKeyState("RCtrl")
 
         ; 裸键={Down}  Alt=+{Down}  Ctrl=^{Down}  Ctrl+Alt=^+{Down}
@@ -189,14 +188,14 @@ class Nav {
                 Palette.SetSelected(dbl ? 1 : Palette.items.Length)
             return
         }
-        alt := this.altHeld
+        alt := this.HasAltChord()
         SendInput (alt ? "+" : "") (dbl ? "^{Home}" : "^{End}")
     }
 
     ; 连点: 鼠标移动超过阈值即停
     static AutoClick() {
         MouseGetPos &x0, &y0
-        Loop {
+        while Features.Enabled("Nav.AutoClick") {
             Click
             MouseGetPos &x1, &y1
             if (Distance(x0, y0, x1, y1) > Config.Nav.clickEscape)
