@@ -25,6 +25,21 @@ ShowMeter(label, pct, accentHex := "", duration := 1100) {
     ShowTip(label ": " Round(pct) "%", duration)
 }
 
+; 仅让当前控件直收按键，不切换系统键盘布局，也不改变共享输入法的中英文状态。
+UseDirectInput(ctrl) {
+    DllCall("imm32\ImmAssociateContext", "Ptr", ctrl.Hwnd, "Ptr", 0, "Ptr")
+}
+
+; Ctrl+空格只在搜索框内切换。IACE_DEFAULT 重新关联本线程的默认输入法上下文。
+ToggleSearchIme(ctrl) {
+    ctx := DllCall("imm32\ImmGetContext", "Ptr", ctrl.Hwnd, "Ptr")
+    if ctx {
+        DllCall("imm32\ImmReleaseContext", "Ptr", ctrl.Hwnd, "Ptr", ctx)
+        UseDirectInput(ctrl)
+    } else
+        DllCall("imm32\ImmAssociateContextEx", "Ptr", ctrl.Hwnd, "Ptr", 0, "UInt", 0x10)
+}
+
 ; 两点间距离
 Distance(x1, y1, x2, y2) {
     return ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5

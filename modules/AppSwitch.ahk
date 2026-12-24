@@ -11,20 +11,45 @@
 class AppSwitch {
     static Start() {
         for key, _ in Config.Apps["life"]
-            Features.Bind("AppSwitch.Switch" key, "$#" key, this.Handler(key))
+            Features.Bind("AppSwitch.Switch" key, "$#" key, this.Handler(key), this.Condition(key))
     }
 
     static Handler(key) {
         return (*) => this.Switch(key)
     }
 
-    static Switch(key) {
+    ; 条件不满足时让 Windows 原生处理 Win+数字。
+    static Condition(key) {
+        return (*) => this.Available(key)
+    }
+
+    static Available(key) {
+        app := this.CurrentApp(key)
+        if !app
+            return false
+        if WinExist(app.win)
+            return true
+        target := app.run
+        if !target || !FileExist(target)
+            return false
+        if RegExMatch(target, "i)\.lnk$") {
+            try FileGetShortcut(app.run, &target)
+            catch
+                return false
+        }
+        return target != "" && FileExist(target) && !DirExist(target)
+    }
+
+    static CurrentApp(key) {
         ; Indicator 未启用时 Mode 取不到, 退回 life
         mode := Config.Modules["Indicator"] ? Indicator.Mode : "life"
 
-        if !Config.Apps.Has(mode) || !Config.Apps[mode].Has(key)
-            return
-        app := Config.Apps[mode][key]
-        ToggleOrRun(app.win, app.run)
+        return Config.Apps.Has(mode) ? Config.Apps[mode].Get(key, false) : false
+    }
+
+    static Switch(key) {
+        app := this.CurrentApp(key)
+        if app
+            ToggleOrRun(app.win, app.run)
     }
 }

@@ -30,7 +30,7 @@ class PortCheck {
     static Open() {
         this.Close()
 
-        g := Gui("+AlwaysOnTop -MinimizeBox -MaximizeBox", "端口占用查询")
+        g := Gui("+AlwaysOnTop +Resize -MinimizeBox -MaximizeBox", "端口占用查询")
         g.SetFont("s9.5", "Microsoft YaHei")
 
         g.Add("Text", "xm ym+4", "端口 / 进程:")
@@ -78,6 +78,35 @@ class PortCheck {
             }
         }
 
+        ; 以初始控件位置为基准，避免反复缩放时累积舍入误差。
+        g.Show("Hide")
+        g.GetClientPos(, , &baseW, &baseH)
+        lv.GetPos(, , &listW, &listH)
+        detail.GetPos(, &detailY)
+        stat.GetPos(&statX)
+        buttons := []
+        for ctrl in g {
+            if ctrl.Type = "Button" {
+                ctrl.GetPos(, &y)
+                if y > detailY
+                    buttons.Push({ctrl: ctrl, y: y})
+            }
+        }
+        g.Opt("+MinSize" Ceil(statX + 180 + g.MarginX) "x" Ceil(baseH - listH + 120))
+        g.OnEvent("Size", ResizeControls)
+        ResizeControls(win, state, width, height) {
+            if state = -1
+                return
+            dx := width - baseW
+            dy := height - baseH
+            stat.Move(, , width - statX - win.MarginX)
+            stat.Redraw() ; 右对齐文字随宽度变化，需重绘整个标签以清除旧字形
+            lv.Move(, , listW + dx, listH + dy)
+            lv.ModifyCol(6, Max(150, 245 + dx))
+            detail.Move(, detailY + dy, listW + dx)
+            for btn in buttons
+                btn.ctrl.Move(, btn.y + dy)
+        }
         g.Show()
         edQ.Focus()
         if autoRun

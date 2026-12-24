@@ -3,7 +3,7 @@
 ;
 ; 热键:
 ;   大写键(F13)+F1   框选贴图 (松手把选区钉成置顶悬浮窗, 支持同时钉多张)
-;   大写键(F13)+o    框选离线 OCR (2x 放大 + 原生 WinRT Windows.Media.Ocr, ~30-120ms)
+;   大写键(F13)+o    框选离线 OCR (优先 RapidOCR，自动回退 Windows OCR)
 ;
 ; 贴图窗口操作:
 ;   左键拖拽         自由移动位置
@@ -39,7 +39,7 @@ class SnipOcr {
         OnExit((*) => SnipOcr.CleanupAll())
 
         Features.Bind("SnipOcr.Pin", "F1", (*) => this.BeginSelect("pin"), (*) => Nav.capsDown)
-        Features.Bind("SnipOcr.Ocr", "o", (*) => this.BeginSelect("ocr"), (*) => Nav.capsDown)
+        Features.Bind("SnipOcr.Ocr", "o", (*) => this.BeginSelect("ocr"), (*) => Nav.capsDown && !Nav.HasAltChord())
     }
 
     static BindMessages() {
@@ -239,7 +239,7 @@ class SnipOcr {
         if (mode = "pin") {
             this.CreatePin(pBmp, scrX, scrY, rw, rh)
         } else {
-            this.RunOcrOnBitmap(pBmp, true)
+            this.RunOcrOnBitmap(pBmp)
         }
     }
 
@@ -344,13 +344,21 @@ class SnipOcr {
     }
 
     ; ==========================================================================
-    ; 3. 离线原生 WinRT Windows.Media.Ocr (纯内存 + 2x 高清放大 + 中文空格清洗)
+    ; 3. 离线 OCR：可选 RapidOCR，缺失或无结果时使用 WinRT
     ; ==========================================================================
-    static RunOcrOnBitmap(pBmp, disposeAfter := false) {
+    ; 接管独立位图的所有权。等待识别期间可以关闭原贴图。
+    static RunOcrOnBitmap(pBmp) {
+        static busy := false
+        if busy {
+            Gdip.DisposeImage(pBmp)
+            ShowTip("OCR 正在识别中", 1200, "FFD166")
+            return
+        }
+        busy := true
+        pending := () => ShowTip("OCR 正在识别中…", 9500, "FFD166")
+        SetTimer pending, -450
         try {
-            txt := this.RecognizeBitmap(pBmp)
-            if disposeAfter
-                Gdip.DisposeImage(pBmp)
+            txt := this.RecognizeBitmap(pBmp, &source)
 
             if (txt = "") {
                 ShowTip("OCR 未识别到文字", 1800, "FFD166")
@@ -361,26 +369,77 @@ class SnipOcr {
             preview := StrReplace(txt, "`n", " ")
             if (StrLen(preview) > 90)
                 preview := SubStr(preview, 1, 90) "..."
-            ShowTip("OCR 已复制 (" StrLen(txt) " 字):`n" preview, 2600, "FFD166")
+            ShowTip(source " 已复制 (" StrLen(txt) " 字):`n" preview, 2600, "FFD166")
         } catch as e {
-            if disposeAfter
-                Gdip.DisposeImage(pBmp)
             ShowTip("OCR 识别失败: " e.Message, 2500, "FF4D4F")
+        } finally {
+            SetTimer pending, 0
+            busy := false
+            Gdip.DisposeImage(pBmp)
         }
     }
 
-    static RecognizeBitmap(pBmp) {
+    static CreateOcrEngine() {
+        statics := this.WinRtFactory("Windows.Media.Ocr.OcrEngine", "{5BFFA85A-3384-3540-9940-699120D428A8}")
+        ; 默认引擎跟随用户语言顺序，英文排在前面时会跳过中文。
+        pEngine := 0
+        try {
+            ComCall(7, statics, "Ptr*", &pList := 0) ; AvailableRecognizerLanguages
+            langs := ComValue(13, pList)
+            ComCall(7, langs, "UInt*", &count := 0)
+            loop count {
+                ComCall(6, langs, "UInt", A_Index - 1, "Ptr*", &pLang := 0)
+                lang := ComValue(13, pLang)
+                ComCall(6, lang, "Ptr*", &tag := 0) ; ILanguage.LanguageTag
+                if !RegExMatch(this.ReadHString(tag), "i)^zh-(Hans|CN)(-|$)")
+                    continue
+                ComCall(9, statics, "Ptr", lang, "Ptr*", &pEngine) ; TryCreateFromLanguage
+                if pEngine
+                    return ComValue(13, pEngine)
+            }
+        }
+        ComCall(10, statics, "Ptr*", &pEngine) ; TryCreateFromUserProfileLanguages
+        if !pEngine
+            throw Error("系统未安装可用的 OCR 语言包")
+        return ComValue(13, pEngine)
+    }
+
+    static ReadHString(hStr) {
+        if !hStr
+            return ""
+        try {
+            ptr := DllCall("combase\WindowsGetStringRawBuffer", "Ptr", hStr, "UInt*", &length := 0, "Ptr")
+            return StrGet(ptr, length, "UTF-16")
+        } finally DllCall("combase\WindowsDeleteString", "Ptr", hStr)
+    }
+
+    static RecognizeBitmap(pBmp, &source := "") {
+        source := "RapidOCR"
         ow := 0, oh := 0
         DllCall("gdiplus\GdipGetImageWidth",  "Ptr", pBmp, "UInt*", &ow)
         DllCall("gdiplus\GdipGetImageHeight", "Ptr", pBmp, "UInt*", &oh)
         if (ow = 0 || oh = 0)
             return ""
 
+        text := RapidOcr.Recognize(pBmp, ow, oh)
+        if text != ""
+            return text
+
+        source := "Windows OCR"
         ; 小图自动 2x 双三次放大 + 四周加 16px 留白 (取左上角像素作底色, 兼顾浅色与暗色主题)
         ; 紧贴文字边缘框选时, 留白能显著避免首尾字符漏识
         scale := (ow < 1200 && oh < 800) ? 2.0 : 1.0
         if (Max(ow, oh) * scale > 2360)
             scale := 2360.0 / Max(ow, oh)
+        engine := this.CreateOcrEngine()
+        text := this.RecognizeAtScale(pBmp, engine, ow, oh, scale)
+        ; 短数字等内容放大后可能检测不到，仅在空结果时按原尺寸重试。
+        if text = "" && scale > 1
+            text := this.RecognizeAtScale(pBmp, engine, ow, oh, 1)
+        return text
+    }
+
+    static RecognizeAtScale(pBmp, engine, ow, oh, scale) {
         dw  := Max(1, Round(ow * scale))
         dh  := Max(1, Round(oh * scale))
         pad := 16
@@ -429,13 +488,6 @@ class SnipOcr {
         ComCall(9, sbStatics, "Ptr", ibuf, "Int", 87, "Int", tw, "Int", th, "Ptr*", &pSb)
         sb := ComValue(13, pSb)
 
-        ocrStatics := this.WinRtFactory("Windows.Media.Ocr.OcrEngine", "{5BFFA85A-3384-3540-9940-699120D428A8}")
-        pEngine := 0
-        ComCall(10, ocrStatics, "Ptr*", &pEngine) ; TryCreateFromUserProfileLanguages
-        if !pEngine
-            throw Error("系统未安装可用的 OCR 语言包")
-        engine := ComValue(13, pEngine)
-
         pAsync := 0
         ComCall(6, engine, "Ptr", sb, "Ptr*", &pAsync) ; RecognizeAsync
         asyncOp   := ComValue(13, pAsync)
@@ -467,10 +519,7 @@ class SnipOcr {
             lineObj := ComValue(13, pLine)
             hStr := 0
             ComCall(7, lineObj, "Ptr*", &hStr)
-            rawPtr := DllCall("combase\WindowsGetStringRawBuffer", "Ptr", hStr, "UInt*", &cLen := 0, "Ptr")
-            lineTxt := StrGet(rawPtr, cLen, "UTF-16")
-            DllCall("combase\WindowsDeleteString", "Ptr", hStr)
-            lineTxt := this.CleanCjkSpaces(lineTxt)
+            lineTxt := this.CleanCjkSpaces(this.ReadHString(hStr))
             out .= (A_Index > 1 ? "`n" : "") lineTxt
         }
 
@@ -615,7 +664,8 @@ class SnipOcr {
             return 0
         }
         if (wParam = 0x4F) {                 ; O: 对当前贴图直接跑 OCR
-            SetTimer () => this.RunOcrOnBitmap(pin.pBmp, false), -1
+            if !DllCall("gdiplus\GdipCloneImage", "Ptr", pin.pBmp, "Ptr*", &copy := 0)
+                SetTimer () => this.RunOcrOnBitmap(copy), -1
             return 0
         }
         if (wParam = 0x43 && GetKeyState("Ctrl", "P")) { ; Ctrl+C: 复制图片

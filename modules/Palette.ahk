@@ -7,8 +7,9 @@
 ; 能力:
 ;   1. 模糊搜索并执行 ye 全部模块功能, 兼作热键速查表 (输入 ? 看全部)
 ;   2. 实时行内计算器:  =1920*0.75+32  /  2**10  /  sqrt(144)  /  0xff+1
-;   3. Unix 时间戳互转: ts  /  ts 1700000000  /  ts 2026-12-13 21:00:00
-;   4. 剪贴板/文本编解码: b64 / b64d / url / urld (留空参数自动读剪贴板)
+;   3. 本地时间加减: +1h / -15m / +1MIN -30s，回车只复制 HH:mm:ss
+;   4. Unix 时间戳互转: ts  /  ts 1700000000  /  ts 2026-12-13 21:00:00
+;   5. 剪贴板/文本编解码: b64 / b64d / url / urld (留空参数自动读剪贴板)
 ;
 ; 导航:
 ;   大写+j/k/g/gg 或 ↑/↓ 或 Ctrl+J/K 或滚轮   上下选行 (中文输入法组合态自动放行)
@@ -30,7 +31,8 @@ class Palette {
     static maxVisible   := 5       ; 最多同时显示 5 条紧凑双行卡片
     static commands     := []
     static disabledOnly := false
-    static imeComposing := false
+    static lastQuery := ""
+    static offsetTimer := () => Palette.TickOffset()
 
     ; 物理像素布局缓存 (每次 Open 按当前 DPI 计算)
     static dpiScale := 1.0
@@ -40,14 +42,13 @@ class Palette {
     static msgHandlers := Map()
 
     static Start() {
+        this.lastQuery := IniRead(Features.path, "Palette", "LastQuery", "")
         Gdip.Startup()
         this.InitCommands()
         this.msgHandlers := Map(
             0x0006, ObjBindMethod(this, "OnActivate"),
             0x000F, ObjBindMethod(this, "OnPaint"),
             0x0014, ObjBindMethod(this, "OnEraseBkgnd"),
-            0x010D, ObjBindMethod(this, "OnImeStart"),
-            0x010E, ObjBindMethod(this, "OnImeEnd"),
             0x0200, ObjBindMethod(this, "OnMouseMove"),
             0x0201, ObjBindMethod(this, "OnLButtonDown"),
             0x0203, ObjBindMethod(this, "OnLButtonDblClk"),
@@ -61,25 +62,26 @@ class Palette {
 
         ; 仅当命令面板激活且输入法未处于组合态时才接管导航与回车
         HotIf (*) => Palette.IsNavReady()
+        Hotkey "^Space",     (*) => ToggleSearchIme(this.edSearch)
         Hotkey "Down",        (*) => this.MoveSelection(1)
         Hotkey "Up",          (*) => this.MoveSelection(-1)
         Hotkey "^j",          (*) => this.MoveSelection(1)
         Hotkey "^k",          (*) => this.MoveSelection(-1)
         Hotkey "^n",          (*) => this.MoveSelection(1)
         Hotkey "^p",          (*) => this.MoveSelection(-1)
-        Hotkey "Enter",       (*) => this.RunSelected()
-        Hotkey "NumpadEnter", (*) => this.RunSelected()
+        Hotkey "Enter",       (*) => this.OnEnter()
+        Hotkey "NumpadEnter", (*) => this.OnEnter()
+        if Config.Modules.Get("Layout", false) {
+            loop 12
+                Hotkey "F" A_Index, (key) => this.QuickLayout(StrLower(key))
+        }
         HotIf()
     }
 
     static InitCommands() {
         this.commands := [
-            { id: "Indicator.Toggle", icon: "⇄", color: "39C5BB", title: "切换 Life / Work 模式",   desc: "切换状态图标和 Win+2/3 程序组", hotkey: "Ctrl+Alt+F11", kw: "mode life work indicator qiehuan moshi 恢复布局",       needPrev: false, run: () => Indicator.Toggle() },
-            { id: "Indicator.Life", icon: "🌴", color: "39C5BB", title: "切换到 Life 模式",  desc: "使用 Life 模式的程序组", hotkey: "lf",           kw: "lf life mode layout qiehuan",                 needPrev: false, run: () => Indicator.SetMode("life", true) },
-            { id: "Indicator.Work", icon: "🐱", color: "FF6B35", title: "切换到 Work 模式",  desc: "使用 Work 模式的程序组", hotkey: "wk",           kw: "wk work mode layout qiehuan",                 needPrev: false, run: () => Indicator.SetMode("work", true) },
-            { id: "Layout.Life", icon: "💾", color: "39C5BB", title: "保存当前布局为 Life",     desc: "将当前所有可见窗口直接保存为 life 布局", hotkey: "sfl",        kw: "sfl save life layout baocun buju",             needPrev: false, run: () => Layout.Save("life") },
-            { id: "Layout.Work", icon: "💾", color: "FF6B35", title: "保存当前布局为 Work",     desc: "将当前所有可见窗口直接保存为 work 布局", hotkey: "sfw",        kw: "sfw save work layout baocun buju",             needPrev: false, run: () => Layout.Save("work") },
-            { id: "Layout.Manager", icon: "▦", color: "0D9488", title: "工作区窗口布局管理",      desc: "管理、预览、恢复或删除已保存的桌面布局", hotkey: "Layout",      kw: "layout workspace window buju paiban chuangkou", needPrev: false, run: () => Layout.OpenManager() },
+            { id: "Layout.Manager", icon: "▦", color: "0D9488", title: "工作区窗口布局管理",      desc: "管理、预览、恢复或删除已保存的桌面布局", hotkey: "大写+Alt+O", alias: "layout", kw: "layout workspace window buju paiban chuangkou", needPrev: false, run: () => Layout.OpenManager() },
+            { id: "Indicator.Toggle", icon: "⇄", color: "39C5BB", title: "切换 Life / Work 模式",   desc: "切换状态图标和 Win+2/3 程序组", hotkey: "Ctrl+Alt+F11", alias: "work", kw: "mode life work indicator qiehuan moshi 恢复布局",       needPrev: false, run: () => Indicator.Toggle() },
             { id: "Layout.Save", icon: "💾", color: "2563EB", title: "保存当前桌面布局快照",    desc: "自定义名称记录所有可见窗口的位置与状态", hotkey: "Save", alias: "sf", kw: "sf layout save snapshot baocun buju kuaizhao",     needPrev: false, run: () => Layout.SavePrompt() },
             { id: "Layout.Left", icon: "◧", color: "0284C7", title: "窗口贴靠: 左半屏",        desc: "将上一个活动窗口精准对齐到左半屏",     hotkey: "Left 50%",    kw: "snap left half fenping zuobanping buju",        needPrev: true,  run: () => Layout.SnapActive(0, 0, 0.5, 1, "左半屏") },
             { id: "Layout.Right", icon: "◨", color: "0284C7", title: "窗口贴靠: 右半屏",        desc: "将上一个活动窗口精准对齐到右半屏",     hotkey: "Right 50%",   kw: "snap right half fenping youbanping buju",       needPrev: true,  run: () => Layout.SnapActive(0.5, 0, 0.5, 1, "右半屏") },
@@ -90,7 +92,7 @@ class Palette {
             { id: "ShutdownTimer.Open", icon: "⏰", color: "7C3AED", title: "定时关机 / 重启",         desc: "支持倒计时 (30min) 与指定时间 (23:30)", hotkey: "大写+F4",       kw: "shutdown reboot timer guanji chongqi dingshi", needPrev: false, run: () => ShutdownTimer.Open() },
             { id: "ShutdownTimer.Cancel", icon: "⏹", color: "EF4444", title: "取消定时关机",            desc: "执行 shutdown -a 撤销计划任务",       hotkey: "shutdown -a",   kw: "shutdown cancel abort quxiao guanji",          needPrev: false, run: () => ShutdownTimer.CancelTask() },
             { id: "SnipOcr.Pin", icon: "✂", color: "0D9488", title: "框选贴图 (Pin 置顶)",     desc: "框选屏幕区域钉成可缩放置顶悬浮窗",    hotkey: "大写+F1",       kw: "pin snipaste tietu jietu clip f1",             needPrev: false, run: () => SnipOcr.BeginSelect("pin") },
-            { id: "SnipOcr.Ocr", icon: "🔍", color: "D97706", title: "框选离线 OCR 取字",       desc: "原生 WinRT OCR 识别中英文进剪贴板",   hotkey: "大写+O",        kw: "ocr text shibie quzi wenzi",                   needPrev: false, run: () => SnipOcr.BeginSelect("ocr") },
+            { id: "SnipOcr.Ocr", icon: "🔍", color: "D97706", title: "框选离线 OCR 取字",       desc: "优先 RapidOCR，自动回退 Windows OCR",   hotkey: "大写+O",        kw: "ocr text shibie quzi wenzi",                   needPrev: false, run: () => SnipOcr.BeginSelect("ocr") },
             { id: "SnipOcr.Clear", icon: "⌫", color: "64748B", title: "关闭全部屏幕贴图",        desc: "一键清除所有置顶贴图悬浮窗",          hotkey: "",              kw: "pin close clear tietu guanbi",                 needPrev: false, run: () => SnipOcr.CloseAllPins() },
             { id: "RegexGen.Open", icon: ".*", color: "4F46E5", title: "正则生成器",              desc: "批量词生成 AND / OR 正则并复制",      hotkey: "Alt+Shift+R",   kw: "regex zhengze shengcheng",                     needPrev: false, run: () => RegexGen.Open() },
             { id: "Nav.Top", icon: "📌", color: "0EA5E9", title: "窗口置顶 / 取消置顶",     desc: "切换上一个活动窗口 AlwaysOnTop",      hotkey: "大写+T",        kw: "top topmost pin zhiding chuangkou",            needPrev: true,  run: () => Nav.ToggleAlwaysOnTop() },
@@ -104,8 +106,8 @@ class Palette {
             { id: "Basic.Code", icon: "{}", color: "6366F1", title: "修复剪贴板代码块",        desc: "剥离外层表格/引用包装并粘贴",         hotkey: "Ctrl+Alt+F7",   kw: "code block markdown xiufu daimakuai",          needPrev: true,  run: () => Basic.FixCodeBlock() },
             { id: "Basic.Wifi", icon: "📶", color: "EA580C", title: "重置 AX211 网卡",         desc: "提权运行 fix_wifi.bat 修复网络",      hotkey: "Ctrl+Shift+F8", kw: "wifi network reset wangluo wangka",            needPrev: false, run: () => Basic.FixWifi() },
             { id: "Nav.Interval", icon: "🖱", color: "64748B", title: "设置鼠标连点间隔",        desc: "修改 大写+V 连点毫秒间隔",            hotkey: "大写+M",        kw: "click autoclick interval liandian",            needPrev: false, run: () => Nav.SetClickInterval() },
-            { id: "Nav.Date", icon: "📅", color: "0D9488", title: "复制今日日期",            desc: "复制 YYYY/MM/DD 到剪贴板",            hotkey: "大写+.",        kw: "date today riqi jintian",                      needPrev: false, run: () => this.CopyVal(A_YYYY "/" A_MM "/" A_DD, "已复制日期") },
-            { id: "Nav.Time", icon: "🕒", color: "0D9488", title: "复制当前时间",            desc: "复制 HH:MM:SS 到剪贴板",              hotkey: "大写+I",        kw: "time now shijian",                             needPrev: false, run: () => this.CopyVal(A_Hour ":" A_Min ":" A_Sec, "已复制时间") },
+            { id: "Nav.Date", icon: "📅", color: "0D9488", title: "复制今日日期",            desc: "复制 YYYY/MM/DD 到剪贴板",            hotkey: "大写+Alt+.",        kw: "date today riqi jintian",                      needPrev: false, run: () => this.CopyVal(A_YYYY "/" A_MM "/" A_DD, "已复制日期") },
+            { id: "Nav.Time", icon: "🕒", color: "0D9488", title: "复制当前时间",            desc: "复制 HH:MM:SS 到剪贴板",              hotkey: "大写+Alt+,",        kw: "time now shijian",                             needPrev: false, run: () => this.CopyVal(A_Hour ":" A_Min ":" A_Sec, "已复制时间") },
             { id: "Palette.Config", icon: "⚙", color: "475569", title: "打开 config.ahk",         desc: "编辑 ye 模块开关与配置参数",          hotkey: "",              kw: "config settings peizhi",                       needPrev: false, run: () => Run(A_ScriptDir "\config.ahk") },
             { id: "Palette.Folder", icon: "📁", color: "D97706", title: "打开 ye 脚本目录",        desc: "在资源管理器中打开项目文件夹",        hotkey: "",              kw: "folder dir explorer mulu wenjianjia",          needPrev: false, run: () => Run('explorer.exe "' A_ScriptDir '"') },
             { id: "Palette.Reload", icon: "↻", color: "0D9488", title: "重载 ye 脚本",            desc: "重新加载所有模块与配置",              hotkey: "Ctrl+Alt+R",    kw: "reload restart chongzai",                      needPrev: false, run: () => Reload() }
@@ -119,6 +121,7 @@ class Palette {
         this.AddSwitch("Nav.RightClick", "鼠标右键单击", "大写+E", "right click")
         this.AddSwitch("Nav.AutoClick", "鼠标连点", "大写+V", "autoclick liandian")
         this.AddSwitch("Nav.Center", "鼠标归中", "大写+R", "mouse center")
+        this.AddSwitch("Nav.Tabs", "切换上一个 / 下一个标签页", "大写+, / .", "ctrl shift tab")
         this.AddSwitch("Nav.Copy", "复制选区", "大写+Y", "copy")
         this.AddSwitch("Nav.Paste", "粘贴", "大写+P", "paste")
         this.AddSwitch("Nav.Alpha", "调节窗口透明度", "大写+Alt+滚轮", "alpha opacity touming")
@@ -192,6 +195,8 @@ class Palette {
         edW := this.winW - edX - this.padX - Round(14 * s)
         edH := this.searchH - Round(20 * s)
         ed  := g.Add("Edit", "x" edX " y" edY " w" edW " h" edH " BackgroundFFFFFF c18181B -E0x200")
+        UseDirectInput(ed)
+        ed.Value := this.lastQuery
         ed.OnEvent("Change", (*) => this.Refresh())
         ; EM_SETCUEBANNER = 0x1501: 空输入时显示浅灰提示词
         cue := "搜索命令、=算式、ts 时间戳、b64/url 编解码..."
@@ -203,7 +208,6 @@ class Palette {
         this.gui          := g
         this.edSearch     := ed
         this.disabledOnly := false
-        this.imeComposing := false
         this.hoverIdx     := 0
         this.scrollTop    := 1
 
@@ -220,17 +224,23 @@ class Palette {
         g.Show("x" this.winX " y" this.winY " w" this.winW " h" this.winH)
         this.Paint()
         ed.Focus()
+        SendMessage(0xB1, 0, -1, ed.Hwnd) ; 全选上次输入
     }
 
     static Close(*) {
         Critical
         if !IsObject(this.gui)
             return
+        SetTimer this.offsetTimer, 0
         for msg, fn in this.msgHandlers
             OnMessage(msg, fn, 0)
         if IsObject(this.canvas) {
             Gdip.FreeLayered(this.canvas)
             this.canvas := ""
+        }
+        if !this.disabledOnly && !(this.lastQuery == this.edSearch.Value) {
+            this.lastQuery := this.edSearch.Value
+            try IniWrite('"' this.lastQuery '"', Features.path, "Palette", "LastQuery")
         }
         try this.gui.Destroy()
         this.gui          := ""
@@ -239,7 +249,6 @@ class Palette {
         this.selIdx       := 0
         this.hoverIdx     := 0
         this.scrollTop    := 1
-        this.imeComposing := false
     }
 
     static CalcWinHeight(rowCount) {
@@ -373,8 +382,6 @@ class Palette {
                 Gdip.DrawText(L, item.title, enabled ? 0xFF18181B : 0xFF71717A, tx, cardY + Round(5 * s),  tw, Round(21 * s)
                             , "Microsoft YaHei", 13.5 * s, isSel ? 1 : 0, 0, 1)
                 desc := item.desc
-                if item.HasOwnProp("id") && (item.id = "Indicator.Life" || item.id = "Indicator.Work")
-                    desc .= Layout.restoreOnSwitch ? "，恢复同名布局" : "，保持当前窗口布局"
                 Gdip.DrawText(L, enabled ? desc : "已禁用 · 点击右侧开关重新启用", 0xFF71717A, tx, cardY + Round(27 * s), tw, Round(17 * s)
                             , "Microsoft YaHei", 11.0 * s, 0, 0, 1)
             }
@@ -445,26 +452,15 @@ class Palette {
         this.Close()
     }
 
-    static OnImeStart(wParam, lParam, msg, hwnd) {
-        if (IsObject(this.edSearch) && hwnd = this.edSearch.Hwnd)
-            this.imeComposing := true
-    }
-
-    static OnImeEnd(wParam, lParam, msg, hwnd) {
-        if (IsObject(this.edSearch) && hwnd = this.edSearch.Hwnd)
-            this.imeComposing := false
-    }
-
-    static IsImeComposing() {
-        if !IsObject(this.edSearch)
+    static IsImeComposing(editCtrl := this.edSearch) {
+        if !IsObject(editCtrl)
             return false
-        if this.imeComposing
-            return true
-        hIMC := DllCall("imm32\ImmGetContext", "Ptr", this.edSearch.Hwnd, "Ptr")
+        ; 实时查询组合串，避免漏掉输入法结束消息后回车和 Esc 一直失效。
+        hIMC := DllCall("imm32\ImmGetContext", "Ptr", editCtrl.Hwnd, "Ptr")
         if !hIMC
             return false
         compLen := DllCall("imm32\ImmGetCompositionStringW", "Ptr", hIMC, "UInt", 0x0008, "Ptr", 0, "UInt", 0, "Int")
-        DllCall("imm32\ImmReleaseContext", "Ptr", this.edSearch.Hwnd, "Ptr", hIMC)
+        DllCall("imm32\ImmReleaseContext", "Ptr", editCtrl.Hwnd, "Ptr", hIMC)
         return (compLen > 0)
     }
 
@@ -501,7 +497,7 @@ class Palette {
         Gdip.FillEllipse(L, 0xFFFFFFFF, x + (enabled ? 18 : 2)*s, y + 2*s, 14*s, 14*s)
     }
 
-    ; hotkey 字段也展示 wk、Save 等命令名。按实际绑定判断，轻点由 F13 松开事件单独处理。
+    ; hotkey 字段也展示 Save 等命令名。按实际绑定判断，轻点由 F13 松开事件单独处理。
     static HasSwitch(item) {
         return item.HasOwnProp("id") && (Features.bindings.Has(item.id) || item.id = "Nav.Tap")
     }
@@ -622,6 +618,16 @@ class Palette {
         this.SetSelected(next)
     }
 
+    ; 时间更新只替换首行，避免每秒把用户选中的命令重置到第一行。
+    static TickOffset() {
+        if !IsObject(this.gui) || !this.items.Length || !this.items[1].HasOwnProp("liveTime")
+            return
+        this.items[1] := this.EvalInlineTools(this.items[1].liveTime)[1]
+        if this.items[1].HasOwnProp("liveTime")
+            SetTimer this.offsetTimer, -(1000 - A_MSec)
+        this.Paint()
+    }
+
     static Refresh(repaint := true) {
         if !IsObject(this.edSearch)
             return
@@ -629,10 +635,14 @@ class Palette {
         list := []
 
         toolItems := this.disabledOnly ? [] : this.EvalInlineTools(raw)
+        ; 仅在显示相对时间时，按下一秒的边界重新计算。
+        live := toolItems.Length && toolItems[1].HasOwnProp("liveTime")
+        SetTimer this.offsetTimer, live ? -(1000 - A_MSec) : 0
         for it in toolItems
             list.Push(it)
 
-        if (toolItems.Length = 0) {
+        ; 计算结果固定在最前面，其余命令单独按匹配度排序。
+        if !toolItems.Length || live || toolItems[1].HasOwnProp("numericResult") {
             pool := this.BuildCommandPool()
             if (raw = "" || raw = "?") {
                 for cmd in pool
@@ -642,7 +652,7 @@ class Palette {
                 qLow := StrLower(raw)
                 for cmd in pool {
                     sc := this.FuzzyScore(raw, cmd.title " " cmd.desc " " cmd.kw " " cmd.hotkey)
-                    ; 精确匹配命令或别名优先于模糊匹配 (例如 sf 优先于 sfl / sfw)
+                    ; 精确匹配命令或别名优先于模糊匹配
                     if (cmd.hotkey = qLow || (cmd.HasOwnProp("alias") && cmd.alias = qLow))
                         sc += 1000
                     if (sc > 0)
@@ -670,7 +680,6 @@ class Palette {
             this.Paint()
     }
 
-    ; 合并静态命令 + 动态已保存的窗口布局 (搜布局名可直接一键恢复)
     static BuildCommandPool() {
         pool := []
         for cmd in this.commands {
@@ -678,25 +687,27 @@ class Palette {
             if Config.Modules.Get(module, false) && (!this.disabledOnly || (this.HasSwitch(cmd) && !Features.Enabled(cmd.id)))
                 pool.Push(cmd)
         }
-        if !this.disabledOnly && Config.Modules.Get("Layout", false) {
-            for name in Layout.ListNames() {
-                pool.Push({
-                    icon:     "▦",
-                    color:    "0D9488",
-                    title:    "恢复布局: " name,
-                    desc:     "一键还原已保存的桌面布局 [" name "]",
-                    hotkey:   "Layout",
-                    kw:       "layout restore huifu buju " name,
-                    needPrev: false,
-                    run:      this.MakeRestoreLayoutAction(name)
-                })
-            }
-        }
         return pool
     }
 
-    static MakeRestoreLayoutAction(name) {
-        return () => Layout.Restore(name, Config.Layout.minimizeOthersOnSwitch)
+    static OnEnter() {
+        if Nav.capsDown && Config.Modules.Get("Layout", false) {
+            Nav.capsUsed := true
+            this.QuickLayout(this.edSearch.Value)
+        } else
+            this.RunSelected()
+    }
+
+    static QuickLayout(name) {
+        name := Trim(name)
+        if name = "" || InStr(name, "]") || InStr(name, "[") {
+            ShowTip("请输入不含方括号的布局名称", 1600, "FF4D4F")
+            return
+        }
+        this.Close()
+        try Layout.RestoreOrSave(name)
+        catch as e
+            ShowTip("布局操作失败：" e.Message, 2200, "FF4D4F")
     }
 
     static RunSelected() {
@@ -760,25 +771,34 @@ class Palette {
             return this.ToolUrl(arg, isDec, m[2] = "")
         }
 
-        expr := ""
-        if (SubStr(raw, 1, 1) = "=") {
-            expr := Trim(SubStr(raw, 2))
-        } else if (RegExMatch(raw, "[\+\-\*/%\^]") && RegExMatch(raw, "^[\d\s\.\+\-\*/%\^\(\)a-zA-Z_,xX]+$")) {
-            expr := raw
+        if raw = "date"
+            return this.TimeOffset("0d")
+        if raw = "time"
+            return this.TimeOffset("0s")
+
+        explicitCalc := SubStr(raw, 1, 1) = "="
+        expr := explicitCalc ? Trim(SubStr(raw, 2)) : raw
+        ; 首段有时间单位才解析，普通数字算式仍交给计算器。
+        if RegExMatch(expr, "i)^[+-]?\s*\d*\s*[ywdhms]") {
+            offset := this.TimeOffset(expr)
+            if offset.Length
+                return offset
         }
-        if (expr != "") {
+        numericInput := RegExMatch(expr, "i)^(?:\d+(?:\.\d+)?|0x[0-9a-f]+)$")
+        formula := RegExMatch(expr, "[+\-*/%^()]") && RegExMatch(expr, "^[\d\s.+\-*/%^()a-zA-Z_,]+$")
+        if expr != "" && (explicitCalc || numericInput || formula) {
             res := this.EvalMath(expr)
             if res.ok {
                 valStr := this.FormatNumber(res.val)
                 out := [{
                     icon: "=", color: "0D9488",
-                    title: valStr,
+                    title: valStr, numericResult: true,
                     desc:  "计算结果 (回车复制)",
                     hotkey: "Calc",
                     needPrev: false,
                     run: this.MakeCopyAction(valStr, "已复制计算结果")
                 }]
-                if (res.val = Floor(res.val) && Abs(res.val) <= 0x7FFFFFFFFFFFF) {
+                if (explicitCalc && res.val = Floor(res.val) && Abs(res.val) <= 0x7FFFFFFFFFFFF) {
                     hexStr := Format("0x{:X}", Integer(res.val))
                     out.Push({
                         icon: "0x", color: "6366F1",
@@ -788,9 +808,18 @@ class Palette {
                         needPrev: false,
                         run: this.MakeCopyAction(hexStr, "已复制 Hex")
                     })
+                    binStr := this.FormatBinary(Integer(res.val))
+                    out.Push({
+                        icon: "0b", color: "2563EB",
+                        title: binStr,
+                        desc: "二进制 (回车复制)",
+                        hotkey: "Bin",
+                        needPrev: false,
+                        run: this.MakeCopyAction(binStr, "已复制二进制")
+                    })
                 }
                 return out
-            } else if (SubStr(raw, 1, 1) = "=") {
+            } else if explicitCalc {
                 return [{ icon: "=", color: "EF4444", title: "算式未完成或有误", desc: res.err, hotkey: "Calc", needPrev: false, run: () => "" }]
             }
         }
@@ -799,6 +828,100 @@ class Palette {
 
     static MakeCopyAction(val, label) {
         return () => this.CopyVal(val, label)
+    }
+
+    static FormatBinary(value) {
+        n := Abs(value)
+        bits := ""
+        loop {
+            bits := (n & 1) bits
+            n >>= 1
+        } until n = 0
+        return (value < 0 ? "-0b" : "0b") bits
+    }
+
+    ; 先合并年月并对齐月末，再加减周和天。
+    static AddMonths(stamp, months) {
+        index := Integer(SubStr(stamp, 1, 4)) * 12 + Integer(SubStr(stamp, 5, 2)) - 1 + months
+        if index < 1601 * 12 || index >= 10000 * 12
+            throw ValueError()
+        year := index // 12
+        month := Mod(index, 12) + 1
+        leap := Mod(year, 4) = 0 && (Mod(year, 100) != 0 || Mod(year, 400) = 0)
+        days := [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        day := Min(Integer(SubStr(stamp, 7, 2)), days[month])
+        return Format("{:04d}{:02d}{:02d}", year, month, day) SubStr(stamp, 9)
+    }
+
+    ; 首段默认加法，后续沿用最近的正负号。省略单位时按年→月→周→天或时→分→秒递推。
+    static TimeOffset(expr, now := A_Now) {
+        static dates := Map("y", 1, "mo", 2, "w", 3, "d", 4)
+        static times := Map("h", 1, "min", 2, "m", 2, "s", 3)
+        static factors := [3600, 60, 1]
+        static maxSpan := DateDiff("99991231235959", "16010101000000", "Seconds")
+        isDate := RegExMatch(expr, "i)^[+-]?\s*\d*\s*(mo|[ywd])")
+        units := isDate ? dates : times
+        pos := 1
+        seconds := 0
+        months := 0
+        sign := 1
+        unit := 0
+        try {
+            while pos <= StrLen(expr) {
+                if !RegExMatch(expr, "i)\G([+-]?)\s*(\d*)\s*(min|mo|[ywdhms])?\s*", &part, pos) || !part.Len
+                    return []
+                if part[3] != "" {
+                    nextUnit := units.Get(StrLower(part[3]), 0)
+                    if !nextUnit
+                        return []
+                    ; 字母连写只接受降序，避免截走 sms 等菜单搜索词。
+                    if unit && part[1] = "" && part[2] = "" && nextUnit <= unit
+                        return []
+                    unit := nextUnit
+                } else if unit && unit < (isDate ? 4 : 3) {
+                    unit++
+                } else {
+                    return []
+                }
+                amount := part[2] = "" ? 0 : Integer(part[2])
+                if part[1] != ""
+                    sign := part[1] = "-" ? -1 : 1
+                if isDate && unit <= dates["mo"] {
+                    if amount > 120000
+                        throw ValueError()
+                    months += sign * amount * (unit = dates["y"] ? 12 : 1)
+                } else {
+                    factor := isDate ? (unit = dates["w"] ? 604800 : 86400) : factors[unit]
+                    if amount > maxSpan // factor
+                        throw ValueError()
+                    seconds += sign * amount * factor
+                }
+                pos += part.Len
+            }
+            base := months ? this.AddMonths(now, months) : now
+            if seconds < DateDiff("16010101000000", base, "Seconds")
+                || seconds > DateDiff("99991231235959", base, "Seconds")
+                throw ValueError()
+            target := DateAdd(base, seconds, "Seconds")
+            if isDate {
+                day := FormatTime(target, "yyyy/MM/dd")
+                return [{
+                    icon: "📅", color: "0D9488", hotkey: "Date", liveTime: expr,
+                    title: day, desc: target = now ? "今日日期（回车复制）" : "日期计算（回车复制）",
+                    needPrev: false, run: this.MakeCopyAction(day, "已复制日期")
+                }]
+            }
+            clock := FormatTime(target, "HH:mm:ss")
+            crossDay := SubStr(target, 1, 8) != SubStr(now, 1, 8)
+        } catch {
+            return [{icon: "🕒", color: "EF4444", title: "时间超出范围", desc: "请缩小时间偏移量", hotkey: "Time"}]
+        }
+        return [{
+            icon: "🕒", color: "2563EB", hotkey: "Time", liveTime: expr,
+            title: crossDay ? FormatTime(target, "yyyy-MM-dd ") clock : clock,
+            desc: seconds = 0 ? "当前本地时间（回车复制）" : "本地时间 " FormatTime(now, "HH:mm:ss") "   ·   回车只复制时间",
+            needPrev: false, run: this.MakeCopyAction(clock, "已复制时间")
+        }]
     }
 
     ; --- 时间戳工具 ---

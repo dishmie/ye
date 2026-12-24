@@ -43,6 +43,7 @@ A_MaxHotkeysPerInterval := Config.HotkeyRate.maxPerInterval
 #Include lib\Osd.ahk
 #Include lib\Util.ahk
 #Include lib\Features.ahk
+#Include lib\RapidOcr.ahk
 #Include modules\Indicator.ahk
 #Include modules\Nav.ahk
 #Include modules\AppSwitch.ahk
@@ -56,7 +57,8 @@ A_MaxHotkeysPerInterval := Config.HotkeyRate.maxPerInterval
 #Include modules\Basic.ahk
 
 ; --- 托盘 ---
-try TraySetIcon(Config.Paths.trayIcon)
+if Config.Paths.trayIcon && FileExist(Config.Paths.trayIcon)
+    try TraySetIcon(Config.Paths.trayIcon)
 Features.Load()
 Features.Bind("Palette.Reload", "^!r", (*) => Reload())
 

@@ -23,11 +23,12 @@
 ;
 ; 热键 (均需按住 F13):
 ;   hjkl / 0 / 4 / g   导航    (叠加 Alt=选中, Ctrl=按词跳)
+;   Alt+o              打开布局管理
 ;   f / e              鼠标左 / 右键单击
 ;   v                  连点 (移动鼠标即停)
 ;   m                  设置连点间隔
 ;   r                  鼠标归中
-;   . / i              插入日期 / 时间
+;   , / .              上一标签 / 下一标签，叠加 Alt 插入时间 / 日期
 ;   y / p              复制 / 粘贴
 ;   t                  置顶 / 取消置顶当前窗口
 ;   Alt+滚轮 / Alt+中键 调节当前窗口透明度 / 还原 100%
@@ -101,8 +102,9 @@ class Nav {
         Features.Bind("Nav.Center", "r", (*) => MouseMove(A_ScreenWidth / 2, A_ScreenHeight / 2), held)
 
         ; 文本
-        Features.Bind("Nav.Date", ".", (*) => SendInput(A_YYYY "/" A_MM "/" A_DD), held)
-        Features.Bind("Nav.Time", "i", (*) => SendInput(A_Hour ":" A_Min ":" A_Sec), held)
+        tabs := (*) => Nav.capsDown && !Nav.HasAltChord()
+        Features.Bind("Nav.Tabs", ",", (*) => Send("^+{Tab}"), tabs)
+        Features.Bind("Nav.Tabs", ".", (*) => Send("^{Tab}"), tabs)
         Features.Bind("Nav.Copy", "y", (*) => Send("^c"), held)
         Features.Bind("Nav.Paste", "p", (*) => Send("^v"), held)
 
@@ -120,6 +122,8 @@ class Nav {
         ; F13 先按时 Alt 已被吞，Alt 先按时匹配 ! 前缀。
         chord := (*) => Nav.HasAltChord()
         for prefix in ["", "!"] {
+            Features.Bind("Nav.Date", prefix ".", (*) => SendText(FormatTime(, "yyyy/MM/dd")), chord)
+            Features.Bind("Nav.Time", prefix ",", (*) => SendText(FormatTime(, "HH:mm:ss")), chord)
             Features.Bind("Nav.Alpha", prefix "WheelUp", (*) => this.AdjustAlpha(Config.Nav.alphaStep), chord)
             Features.Bind("Nav.Alpha", prefix "WheelDown", (*) => this.AdjustAlpha(-Config.Nav.alphaStep), chord)
             Features.Bind("Nav.ResetAlpha", prefix "MButton", (*) => this.ResetAlpha(), chord)

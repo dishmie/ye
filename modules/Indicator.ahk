@@ -115,7 +115,7 @@ class Indicator {
         this.SetMode((this.Mode = "work") ? "life" : "work")
     }
 
-    ; wk / lf 可以重选当前模式，所有入口都遵循同一个布局开关。
+    ; 切换模式时遵循布局恢复开关。
     static SetMode(targetMode, reselect := false) {
         changed := this.Mode != targetMode
         this.Mode := targetMode
