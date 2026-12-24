@@ -81,7 +81,7 @@ class Palette {
     static InitCommands() {
         this.commands := [
             { id: "Layout.Manager", icon: "▦", color: "0D9488", title: "工作区窗口布局管理",      desc: "管理、预览、恢复或删除已保存的桌面布局", hotkey: "大写+Alt+O", alias: "layout", kw: "layout workspace window buju paiban chuangkou", needPrev: false, run: () => Layout.OpenManager() },
-            { id: "Indicator.Toggle", icon: "⇄", color: "39C5BB", title: "切换 Life / Work 模式",   desc: "切换状态图标和 Win+2/3 程序组", hotkey: "Ctrl+Alt+F11", alias: "work", kw: "mode life work indicator qiehuan moshi 恢复布局",       needPrev: false, run: () => Indicator.Toggle() },
+            { id: "Indicator.Toggle", icon: "⇄", color: "39C5BB", title: "切换 Life / Work 模式",   desc: "切换状态图标和 Win+2/3 程序组", hotkey: "Ctrl+Alt+F11", alias: "work", kw: "mode life work indicator qiehuan moshi 恢复布局 显示 隐藏 大小 缩放 show hide size resize scale",       needPrev: false, run: () => Indicator.Toggle() },
             { id: "Layout.Save", icon: "💾", color: "2563EB", title: "保存当前桌面布局快照",    desc: "自定义名称记录所有可见窗口的位置与状态", hotkey: "Save", alias: "sf", kw: "sf layout save snapshot baocun buju kuaizhao",     needPrev: false, run: () => Layout.SavePrompt() },
             { id: "Layout.Left", icon: "◧", color: "0284C7", title: "窗口贴靠: 左半屏",        desc: "将上一个活动窗口精准对齐到左半屏",     hotkey: "Left 50%",    kw: "snap left half fenping zuobanping buju",        needPrev: true,  run: () => Layout.SnapActive(0, 0, 0.5, 1, "左半屏") },
             { id: "Layout.Right", icon: "◨", color: "0284C7", title: "窗口贴靠: 右半屏",        desc: "将上一个活动窗口精准对齐到右半屏",     hotkey: "Right 50%",   kw: "snap right half fenping youbanping buju",       needPrev: true,  run: () => Layout.SnapActive(0.5, 0, 0.5, 1, "右半屏") },
@@ -351,11 +351,27 @@ class Palette {
 
                 hasSwitch := this.HasSwitch(item)
                 enabled := !hasSwitch || Features.Enabled(item.id)
+                sy := cardY + (cardH - 18 * s) / 2
                 if hasSwitch {
-                    sx := this.SwitchLeft(), sy := cardY + (cardH - 18 * s) / 2
+                    sx := this.SwitchLeft()
                     this.DrawSwitch(L, sx, sy, enabled)
                     cardW := sx - cardX
-                    if this.HasLayoutSwitch(item) {
+                    if this.HasVisSwitch(item) {
+                        if this.HasLayoutSwitch(item) {
+                            lx := this.LayoutSwitchLeft()
+                            this.DrawSwitch(L, lx, sy, Layout.restoreOnSwitch)
+                            Gdip.DrawText(L, "恢复布局", 0xFF475569, lx - 60*s, sy, 56*s, 18*s, "Microsoft YaHei", 11*s, 0, 2, 1)
+                        }
+                        Gdip.DrawText(L, "启用", 0xFF475569, sx - 36*s, sy, 32*s, 18*s, "Microsoft YaHei", 11*s, 0, 2, 1)
+                        vx := this.VisSwitchLeft(item)
+                        this.DrawSwitch(L, vx, sy, Indicator.visible)
+                        Gdip.DrawText(L, "显示", 0xFF475569, vx - 36*s, sy, 32*s, 18*s, "Microsoft YaHei", 11*s, 0, 2, 1)
+                        szBtn := this.SizeBtnRect(item, cardY, cardH)
+                        Gdip.FillRoundRect(L, 0xFFE0F2F1, szBtn.x, szBtn.y, szBtn.w, szBtn.h, 5 * s)
+                        Gdip.DrawRoundRect(L, 0xFF99F6E4, Max(1.0, 1.0 * s), szBtn.x + 0.5, szBtn.y + 0.5, szBtn.w - 1, szBtn.h - 1, 5 * s)
+                        Gdip.DrawText(L, Indicator.size "px", 0xFF0F766E, szBtn.x, szBtn.y, szBtn.w, szBtn.h, "Microsoft YaHei", 10.5 * s, 1, 1, 1)
+                        cardW := szBtn.x - cardX
+                    } else if this.HasLayoutSwitch(item) {
                         lx := this.LayoutSwitchLeft()
                         this.DrawSwitch(L, lx, sy, Layout.restoreOnSwitch)
                         Gdip.DrawText(L, "恢复布局", 0xFF475569, lx - 62*s, sy, 56*s, 18*s, "Microsoft YaHei", 11*s, 0, 2, 1)
@@ -367,9 +383,9 @@ class Palette {
                 hkW := 0
                 if (item.hotkey != "") {
                     m := Gdip.MeasureText(L, item.hotkey, "Microsoft YaHei", 10.5 * s, 0, 0)
-                    hkW := Ceil(m.w + 18 * s)
+                    hkW := Ceil(m.w + 16 * s)
                     hkH := Round(22 * s)
-                    hkX := cardX + cardW - hkW - Round(12 * s)
+                    hkX := cardX + cardW - hkW - Round(8 * s)
                     hkY := cardY + (cardH - hkH) / 2
                     Gdip.FillRoundRect(L, isSel ? 0xFFFFFFFF : 0xFFF1F5F9, hkX, hkY, hkW, hkH, 5 * s)
                     Gdip.DrawRoundRect(L, 0xFFD8DEE8, Max(1.0, 1.0 * s), hkX + 0.5, hkY + 0.5, hkW - 1, hkH - 1, 5 * s)
@@ -378,7 +394,7 @@ class Palette {
 
                 ; 标题 + 副标题 (PowerToys 双行层次)
                 tx := icoX + icoBox + Round(13 * s)
-                tw := cardX + cardW - tx - (hkW > 0 ? hkW + Round(22 * s) : Round(14 * s))
+                tw := cardX + cardW - tx - (hkW > 0 ? hkW + Round(12 * s) : Round(14 * s))
                 Gdip.DrawText(L, item.title, enabled ? 0xFF18181B : 0xFF71717A, tx, cardY + Round(5 * s),  tw, Round(21 * s)
                             , "Microsoft YaHei", 13.5 * s, isSel ? 1 : 0, 0, 1)
                 desc := item.desc
@@ -506,11 +522,45 @@ class Palette {
         return item.HasOwnProp("id") && item.id = "Indicator.Toggle" && Config.Modules.Get("Layout", false)
     }
 
-    static LayoutSwitchLeft() => this.SwitchLeft() - 84*this.dpiScale
+    static HasVisSwitch(item) {
+        return item.HasOwnProp("id") && item.id = "Indicator.Toggle"
+    }
+
+    static LayoutSwitchLeft() => this.SwitchLeft() - 78*this.dpiScale
+
+    static VisSwitchLeft(item) {
+        s := this.dpiScale
+        return this.HasLayoutSwitch(item) ? (this.LayoutSwitchLeft() - 102*s) : (this.SwitchLeft() - 78*s)
+    }
+
+    static SizeBtnRect(item, cardY := 0, cardH := 0) {
+        s := this.dpiScale
+        w := Round(48 * s)
+        h := Round(22 * s)
+        x := this.VisSwitchLeft(item) - Round(36 * s) - Round(6 * s) - w
+        y := cardY + (cardH - h) / 2
+        return { x: x, y: y, w: w, h: h }
+    }
 
     static IsLayoutHit(idx, px) {
-        return this.HasLayoutSwitch(this.items[idx]) && px >= this.LayoutSwitchLeft() - 62*this.dpiScale
+        return this.HasLayoutSwitch(this.items[idx]) && px >= this.LayoutSwitchLeft() - 60*this.dpiScale
             && px <= this.LayoutSwitchLeft() + 38*this.dpiScale
+    }
+
+    static IsVisHit(idx, px) {
+        item := this.items[idx]
+        if !this.HasVisSwitch(item)
+            return false
+        vx := this.VisSwitchLeft(item)
+        return px >= vx - 36*this.dpiScale && px <= vx + 38*this.dpiScale
+    }
+
+    static IsSizeBtnHit(idx, px) {
+        item := this.items[idx]
+        if !this.HasVisSwitch(item)
+            return false
+        r := this.SizeBtnRect(item)
+        return px >= r.x - 2*this.dpiScale && px <= r.x + r.w + 2*this.dpiScale
     }
 
     static SwitchLeft() => this.winW - Round(62 * this.dpiScale)
@@ -551,7 +601,14 @@ class Palette {
         }
         hit := this.HitTestRow(py)
         if (hit > 0) {
-            if this.IsLayoutHit(hit, px) {
+            if this.IsSizeBtnHit(hit, px) {
+                this.Close()
+                SetTimer () => Indicator.OpenResizePanel(), -1
+                return 0
+            } else if this.IsVisHit(hit, px) {
+                Indicator.ToggleVisible(false)
+                this.Paint()
+            } else if this.IsLayoutHit(hit, px) {
                 try Layout.ToggleRestoreOnSwitch()
                 catch as e
                     ShowTip("布局设置保存失败：" e.Message, 2500, "FF4D4F")
@@ -569,12 +626,13 @@ class Palette {
     static OnLButtonDblClk(wParam, lParam, msg, hwnd) {
         if (!IsObject(this.gui) || hwnd != this.gui.Hwnd)
             return
+        px := lParam & 0xFFFF
         py := (lParam >> 16) & 0xFFFF
         if (py >= 0x8000)
             py -= 0x10000
         hit := this.HitTestRow(py)
         if (hit > 0) {
-            if this.IsSwitchHit(hit, lParam & 0xFFFF) || this.IsLayoutHit(hit, lParam & 0xFFFF)
+            if this.IsSwitchHit(hit, px) || this.IsLayoutHit(hit, px) || this.IsVisHit(hit, px) || this.IsSizeBtnHit(hit, px)
                 return 0
             this.selIdx := hit
             SetTimer () => this.RunSelected(), -1

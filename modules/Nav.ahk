@@ -391,7 +391,12 @@ class Nav {
 
             epvConsole := this.GetCaptureEndpointVolume(mmEnum, 0, guid)
             if !epvConsole {
-                ShowTip("未找到默认麦克风设备", 1800)
+                ; 本机无物理麦克风时回退为指示灯预览切换，方便测试耳机动画
+                next := !Indicator.Status.Get("mic", false)
+                Indicator.SetStatus("mic", next)
+                ShowTip(next ? Indicator.BadgeEmoji("mic") " 无麦克风设备 (预览: 闭麦耳机开启)"
+                             : "无麦克风设备 (预览: 闭麦耳机关闭)"
+                      , 1600, next ? Indicator.BadgeColor("mic") : "94A3B8")
                 return
             }
 
@@ -410,6 +415,15 @@ class Nav {
             ShowTip(newState ? Indicator.BadgeEmoji("mic") " 麦克风: 已静音" : "麦克风: 已开启"
                   , 1500, newState ? Indicator.BadgeColor("mic") : "39C5BB")
         } catch as e {
+            ; 0x80070490 (ERROR_NOT_FOUND) 表示系统无录音端点，自动回退预览模式
+            if InStr(e.Message, "0x80070490") || InStr(e.Message, "找不到元素") {
+                next := !Indicator.Status.Get("mic", false)
+                Indicator.SetStatus("mic", next)
+                ShowTip(next ? Indicator.BadgeEmoji("mic") " 无麦克风设备 (预览: 闭麦耳机开启)"
+                             : "无麦克风设备 (预览: 闭麦耳机关闭)"
+                      , 1600, next ? Indicator.BadgeColor("mic") : "94A3B8")
+                return
+            }
             ShowTip("麦克风静音切换失败: " e.Message, 2000)
         }
     }

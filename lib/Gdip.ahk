@@ -91,7 +91,23 @@ class Gdip {
             DllCall("user32\DestroyIcon", "Ptr", hIcon)
             return (hr = 0) ? pBmp : 0
         }
-        hr := DllCall("gdiplus\GdipCreateBitmapFromFile", "WStr", path, "Ptr*", &pBmp)
+        ; 读入内存流再交给 GDI+，彻底不占用磁盘文件句柄 (方便运行中随时替换 PNG 素材)
+        buf := FileRead(path, "RAW")
+        if !buf.Size
+            return 0
+        hMem := DllCall("GlobalAlloc", "UInt", 0x0002, "UPtr", buf.Size, "Ptr")
+        if !hMem
+            return 0
+        pMem := DllCall("GlobalLock", "Ptr", hMem, "Ptr")
+        DllCall("RtlMoveMemory", "Ptr", pMem, "Ptr", buf.Ptr, "UPtr", buf.Size)
+        DllCall("GlobalUnlock", "Ptr", hMem)
+        pStream := 0
+        if (DllCall("ole32\CreateStreamOnHGlobal", "Ptr", hMem, "Int", 1, "Ptr*", &pStream) != 0 || !pStream) {
+            DllCall("GlobalFree", "Ptr", hMem)
+            return 0
+        }
+        hr := DllCall("gdiplus\GdipCreateBitmapFromStream", "Ptr", pStream, "Ptr*", &pBmp)
+        ObjRelease(pStream)
         return (hr = 0) ? pBmp : 0
     }
 
@@ -100,6 +116,93 @@ class Gdip {
             return
         DllCall("gdiplus\GdipDrawImageRect", "Ptr", L.g, "Ptr", pBmp
               , "Float", x, "Float", y, "Float", w, "Float", h)
+    }
+
+    ; 从横向精灵序列图 (sprite strip) 中绘制第 frameIdx 帧 (0-indexed)
+    static DrawImageFrame(L, pBmp, frameIdx, frameCount, x, y, w, h, alpha := 1.0) {
+        if (!pBmp || frameCount <= 0 || alpha <= 0.005)
+            return
+        DllCall("gdiplus\GdipGetImageDimension", "Ptr", pBmp, "Float*", &srcW := 0, "Float*", &srcH := 0)
+        if (srcW <= 0 || srcH <= 0)
+            return
+        fw := srcW / frameCount
+        sx := Mod(Max(0, Integer(frameIdx)), frameCount) * fw
+        attr := 0
+        if (alpha < 0.995) {
+            DllCall("gdiplus\GdipCreateImageAttributes", "Ptr*", &attr)
+            cm := Buffer(100, 0)
+            NumPut("Float", 1.0, cm, 0), NumPut("Float", 1.0, cm, 24), NumPut("Float", 1.0, cm, 48)
+            NumPut("Float", alpha, cm, 72), NumPut("Float", 1.0, cm, 96)
+            DllCall("gdiplus\GdipSetImageAttributesColorMatrix", "Ptr", attr, "Int", 0
+                  , "Int", 1, "Ptr", cm, "Ptr", 0, "Int", 0)
+        }
+        DllCall("gdiplus\GdipDrawImageRectRect", "Ptr", L.g, "Ptr", pBmp
+              , "Float", x, "Float", y, "Float", w, "Float", h
+              , "Float", sx, "Float", 0, "Float", fw, "Float", srcH
+              , "Int", 2, "Ptr", attr, "Ptr", 0, "Ptr", 0)
+        if attr
+            DllCall("gdiplus\GdipDisposeImageAttributes", "Ptr", attr)
+    }
+
+    ; 支持透明度的图片绘制 (用于表情/姿态平滑交叉淡入淡出)
+    static DrawImageAlpha(L, pBmp, x, y, w, h, alpha := 1.0) {
+        if (!pBmp || alpha <= 0.005)
+            return
+        if (alpha >= 0.995) {
+            this.DrawImage(L, pBmp, x, y, w, h)
+            return
+        }
+        DllCall("gdiplus\GdipGetImageDimension", "Ptr", pBmp, "Float*", &srcW := 0, "Float*", &srcH := 0)
+        if (srcW <= 0 || srcH <= 0)
+            return
+        DllCall("gdiplus\GdipCreateImageAttributes", "Ptr*", &attr := 0)
+        ; 5x5 ColorMatrix (25 floats = 100 bytes), alpha scale at [3,3] = index 18
+        cm := Buffer(100, 0)
+        NumPut("Float", 1.0, cm, 0)
+        NumPut("Float", 1.0, cm, 24)
+        NumPut("Float", 1.0, cm, 48)
+        NumPut("Float", alpha, cm, 72)
+        NumPut("Float", 1.0, cm, 96)
+        DllCall("gdiplus\GdipSetImageAttributesColorMatrix", "Ptr", attr, "Int", 0
+              , "Int", 1, "Ptr", cm, "Ptr", 0, "Int", 0)
+        ; UnitPixel = 2
+        DllCall("gdiplus\GdipDrawImageRectRect", "Ptr", L.g, "Ptr", pBmp
+              , "Float", x, "Float", y, "Float", w, "Float", h
+              , "Float", 0, "Float", 0, "Float", srcW, "Float", srcH
+              , "Int", 2, "Ptr", attr, "Ptr", 0, "Ptr", 0)
+        DllCall("gdiplus\GdipDisposeImageAttributes", "Ptr", attr)
+    }
+
+    ; 径向渐变椭圆 (用于柔和投影、太阳光晕、屏幕反光、写实高光球体)
+    static FillRadialEllipse(L, x, y, w, h, centerArgb, edgeArgb, focusX := 0.5, focusY := 0.5) {
+        if (w <= 0.1 || h <= 0.1)
+            return
+        DllCall("gdiplus\GdipCreatePath", "Int", 0, "Ptr*", &path := 0)
+        DllCall("gdiplus\GdipAddPathEllipse", "Ptr", path, "Float", x, "Float", y, "Float", w, "Float", h)
+        DllCall("gdiplus\GdipCreatePathGradientFromPath", "Ptr", path, "Ptr*", &brush := 0)
+        DllCall("gdiplus\GdipSetPathGradientCenterColor", "Ptr", brush, "UInt", centerArgb)
+        pt := Buffer(8, 0)
+        NumPut("Float", x + w * focusX, pt, 0)
+        NumPut("Float", y + h * focusY, pt, 4)
+        DllCall("gdiplus\GdipSetPathGradientCenterPoint", "Ptr", brush, "Ptr", pt)
+        colors := Buffer(4, 0)
+        NumPut("UInt", edgeArgb, colors, 0)
+        count := 1
+        DllCall("gdiplus\GdipSetPathGradientSurroundColorsWithCount", "Ptr", brush, "Ptr", colors, "Int*", &count)
+        DllCall("gdiplus\GdipFillPath", "Ptr", L.g, "Ptr", brush, "Ptr", path)
+        DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
+        DllCall("gdiplus\GdipDeletePath",  "Ptr", path)
+    }
+
+    ; 三次贝塞尔曲线 (用于写实耳机线、自然阴影线、椰叶中脉)
+    static DrawBezier(L, argb, penW, x1, y1, cx1, cy1, cx2, cy2, x2, y2) {
+        DllCall("gdiplus\GdipCreatePen1", "UInt", argb, "Float", penW, "Int", 2, "Ptr*", &pen := 0)
+        DllCall("gdiplus\GdipSetPenStartCap", "Ptr", pen, "Int", 2)
+        DllCall("gdiplus\GdipSetPenEndCap",   "Ptr", pen, "Int", 2)
+        DllCall("gdiplus\GdipDrawBezier", "Ptr", L.g, "Ptr", pen
+              , "Float", x1, "Float", y1, "Float", cx1, "Float", cy1
+              , "Float", cx2, "Float", cy2, "Float", x2, "Float", y2)
+        DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
     }
 
     static DisposeImage(pBmp) {

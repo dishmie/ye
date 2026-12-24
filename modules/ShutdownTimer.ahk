@@ -42,6 +42,96 @@ class ShutdownTimer {
 
     static Start() {
         Features.Bind("ShutdownTimer.Open", "F4", (*) => this.Open(), (*) => Nav.capsDown)
+        this.RestoreScheduled()
+    }
+
+    static BootEpoch() {
+        return DateDiff(A_Now, "19700101000000", "Seconds") - (A_TickCount // 1000)
+    }
+
+    ; 直接通过 Windows Event Log (wevtapi.dll) 查询系统真实定时任务类型:
+    ; 返回 "-s" (待关机) / "-r" (待重启) / "" (无任务) / "err" (查询失败)
+    static QuerySystemShutdownMode() {
+        static wevt := DllCall("LoadLibrary", "Str", "wevtapi.dll", "Ptr")
+        if !wevt
+            return "err"
+        query := "*[System[(EventID=1074 or EventID=1075 or EventID=6005)]]"
+        ; 0x201 = EvtQueryChannelPath (0x1) | EvtQueryReverseDirection (0x200)
+        hQuery := DllCall("wevtapi\EvtQuery", "Ptr", 0, "WStr", "System", "WStr", query, "UInt", 0x201, "Ptr")
+        if !hQuery
+            return "err"
+        hEvt := 0, returned := 0
+        ok := DllCall("wevtapi\EvtNext", "Ptr", hQuery, "UInt", 1, "Ptr*", &hEvt, "UInt", 300, "UInt", 0, "UInt*", &returned)
+        DllCall("wevtapi\EvtClose", "Ptr", hQuery)
+        if (!ok || returned < 1 || !hEvt)
+            return ""
+        bufSize := 8192
+        buf := Buffer(bufSize, 0)
+        used := 0, propCnt := 0
+        rendered := DllCall("wevtapi\EvtRender", "Ptr", 0, "Ptr", hEvt, "UInt", 1
+                          , "UInt", bufSize, "Ptr", buf, "UInt*", &used, "UInt*", &propCnt)
+        DllCall("wevtapi\EvtClose", "Ptr", hEvt)
+        if !rendered
+            return "err"
+        xml := StrGet(buf, "UTF-16")
+        if !RegExMatch(xml, "<EventID[^>]*>(\d+)</EventID>", &m)
+            return "err"
+        if (Integer(m[1]) != 1074)
+            return ""
+        if RegExMatch(xml, "i)<Data[^>]*Name=['`"]param5['`"][^>]*>([^<]*)</Data>", &pm) {
+            if (InStr(pm[1], "重新启动") || InStr(pm[1], "重启") || InStr(pm[1], "restart"))
+                return "-r"
+        }
+        return "-s"
+    }
+
+    static RestoreScheduled() {
+        sysMode := this.QuerySystemShutdownMode()
+        if (sysMode = "") {
+            this.ClearPersistedTask()
+            return
+        }
+
+        targetTs  := IniRead(Features.path, "ShutdownTimer", "TargetTs", "")
+        savedBoot := IniRead(Features.path, "ShutdownTimer", "BootEpoch", "")
+        savedAct  := IniRead(Features.path, "ShutdownTimer", "Action", "-s")
+        actFlag   := (sysMode = "-s" || sysMode = "-r") ? sysMode : savedAct
+
+        if (targetTs != "" && savedBoot != "" && Abs(this.BootEpoch() - Integer(savedBoot)) <= 30) {
+            rem := DateDiff(targetTs, A_Now, "Seconds")
+            if (rem > 0) {
+                this.MarkScheduled(rem, targetTs, false, actFlag)
+                return
+            }
+        }
+        if (sysMode = "-s" || sysMode = "-r") {
+            Indicator.ShutdownAction := sysMode
+            Indicator.SetStatus("shutdown", true)
+        }
+    }
+
+    static SaveInputPrefs(raw, flag, bareAsHour) {
+        try {
+            IniWrite('"' raw '"', Features.path, "ShutdownTimer", "LastInput")
+            IniWrite(flag, Features.path, "ShutdownTimer", "LastAction")
+            IniWrite(bareAsHour ? 1 : 0, Features.path, "ShutdownTimer", "LastBareAsHour")
+        }
+    }
+
+    static SavePersistedTask(targetTs, flag := "-s") {
+        try {
+            IniWrite(targetTs, Features.path, "ShutdownTimer", "TargetTs")
+            IniWrite(this.BootEpoch(), Features.path, "ShutdownTimer", "BootEpoch")
+            IniWrite(flag, Features.path, "ShutdownTimer", "Action")
+        }
+    }
+
+    static ClearPersistedTask() {
+        try {
+            IniDelete(Features.path, "ShutdownTimer", "TargetTs")
+            IniDelete(Features.path, "ShutdownTimer", "BootEpoch")
+            IniDelete(Features.path, "ShutdownTimer", "Action")
+        }
     }
 
     static Open() {
@@ -85,12 +175,30 @@ class ShutdownTimer {
         this.txtCmd     := cmd
 
         g.Show()
+        ; 记忆上次输入的字符与选项，并全选方便直接回车复用或直接覆盖输入
+        lastInput  := IniRead(Features.path, "ShutdownTimer", "LastInput", "")
+        lastAction := IniRead(Features.path, "ShutdownTimer", "LastAction", "-s")
+        lastBare   := IniRead(Features.path, "ShutdownTimer", "LastBareAsHour", "0") = "1"
+        if (lastAction = "-r")
+            rbR.Value := 1
+        if lastBare
+            rbT.Value := 1
+        if (lastInput != "") {
+            ed.Value := lastInput
+            this.UpdatePreview()
+        }
         ed.Focus()
+        SendMessage(0x00B1, 0, -1, ed.Hwnd)  ; EM_SETSEL 全选
     }
 
     static Close(*) {
         if !IsObject(this.gui)
             return
+        if IsObject(this.edInput) {
+            raw := Trim(this.edInput.Value)
+            if (raw != "")
+                this.SaveInputPrefs(raw, this.GetActionFlag(), this.BareAsHour())
+        }
         try this.gui.Destroy()
         this.gui        := ""
         this.edInput    := ""
@@ -160,20 +268,26 @@ class ShutdownTimer {
         secs := parsed.seconds
         flag := this.GetActionFlag()
         act  := this.GetActionLabel()
+        this.SaveInputPrefs(raw, flag, this.BareAsHour())
 
-        code := RunWait('shutdown ' flag ' -t ' secs, , "Hide")
+        code := this.RunShutdown(flag " -t " secs)
         if (code = 1190) {
             ans := MsgBox("当前已有已计划的关机/重启任务，是否取消旧任务并覆盖为新的定时？"
                         , "覆盖已有定时", "YesNo Icon? Owner" this.gui.Hwnd)
-            if (ans != "Yes")
+            if (ans != "Yes") {
+                sysMode := this.QuerySystemShutdownMode()
+                if (sysMode = "-s" || sysMode = "-r")
+                    Indicator.ShutdownAction := sysMode
+                Indicator.SetStatus("shutdown", true)
                 return
-            RunWait("shutdown -a", , "Hide")
-            code := RunWait('shutdown ' flag ' -t ' secs, , "Hide")
+            }
+            this.RunShutdown("-a")
+            code := this.RunShutdown(flag " -t " secs)
         }
 
         if (code = 0) {
             target := FormatTime(parsed.targetTs, "yyyy-MM-dd HH:mm:ss")
-            this.MarkScheduled(secs)
+            this.MarkScheduled(secs, parsed.targetTs, true, flag)
             ShowTip(Indicator.BadgeEmoji("shutdown") " 已设定" act ": " this.FormatDuration(secs) "后 (" target ")"
                   , 3000, Indicator.BadgeColor("shutdown"))
             this.Close()
@@ -183,7 +297,7 @@ class ShutdownTimer {
     }
 
     static CancelTask() {
-        code := RunWait("shutdown -a", , "Hide")
+        code := this.RunShutdown("-a")
         if (code = 0) {
             this.ClearScheduled()
             ShowTip("已取消定时关机 / 重启任务", 2000, "94A3B8")
@@ -195,12 +309,31 @@ class ShutdownTimer {
         }
     }
 
-    static MarkScheduled(secs) {
-        this.ClearScheduled()
+    static RunShutdown(args) {
+        ; shutdown.exe 内部会调用 GetEnvironmentVariableW("COMPUTERNAME")；
+        ; 在部分 UAC 提权 / 自启 / 重载链路下该环境变量可能缺失，导致退出码 203 (ERROR_ENVVAR_NOT_FOUND)。
+        if (EnvGet("COMPUTERNAME") = "" && A_ComputerName != "")
+            EnvSet("COMPUTERNAME", A_ComputerName)
+        exe := FileExist(A_WinDir "\System32\shutdown.exe") ? '"' A_WinDir '\System32\shutdown.exe"' : "shutdown"
+        return RunWait(exe " " args, , "Hide")
+    }
+
+    static MarkScheduled(secs, targetTs := "", persist := true, flag := "-s") {
+        if IsObject(this.clearTimer) {
+            SetTimer this.clearTimer, 0
+            this.clearTimer := ""
+        }
+        Indicator.ShutdownAction := (flag = "-r") ? "-r" : "-s"
+        if (persist && targetTs != "")
+            this.SavePersistedTask(targetTs, Indicator.ShutdownAction)
+        ; 若原本已是 true 但关机/重启类型切换了，也主动重绘以即时切换红/黄点
+        wasOn := Indicator.Status.Get("shutdown", false)
         Indicator.SetStatus("shutdown", true)
+        if (wasOn && IsObject(Indicator.layered))
+            Indicator.Tick()
         ; SetTimer 上限约 24.8 天 (2147483 秒), 超出时不挂到期清理定时器
         if (secs > 0 && secs <= 2147483) {
-            this.clearTimer := () => Indicator.SetStatus("shutdown", false)
+            this.clearTimer := () => this.ClearScheduled()
             SetTimer this.clearTimer, -secs * 1000
         }
     }
@@ -210,6 +343,7 @@ class ShutdownTimer {
             SetTimer this.clearTimer, 0
             this.clearTimer := ""
         }
+        this.ClearPersistedTask()
         Indicator.SetStatus("shutdown", false)
     }
 

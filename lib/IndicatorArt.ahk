@@ -1,16 +1,99 @@
-; 右下角动效。以 64×64 为主图标坐标系，通过 GDI+ 仿射变换绘制各个关节。
+; ==============================================================================
+; lib/IndicatorArt.ahk - B站猫meme小剧场风 实拍拼贴动效 (西装圆头耄耋 Work / 香蕉猫 Life)
+;
+; 角色贴图 (assets\indicator\):
+;   maodie_normal.png       西装圆头耄耋
+;   banana_walk_strip.png   香蕉猫 16 帧真实 GIF 走路序列
+;   banana_chill.png        香蕉猫 躺平姿态
+; 实拍道具 & Emoji 手势 (assets\indicator\props\):
+;   palm_tree.png           实拍热带椰子树
+;   beach_chair.png         实拍木框红白条纹折叠沙滩椅
+;   beach_chair_folded.png  实拍折叠态沙滩椅
+;   sunglasses.png          实拍经典黑墨镜
+;   earbuds.png             实拍单边白色有线苹果小耳机
+;   wood_desk.png           实拍 3D 透视白色办公桌面
+;   laptop.png              实拍银色 MacBook 笔记本
+;   headset.png             实拍正面对称头戴耳机
+;   coffee.png              实拍瑞幸冰美式小鹿杯
+;   phone.png               实拍亮屏智能手机
+;   hand_emoji.png          人类手势 Emoji 🤏 (拿取/放置道具手势)
+;   hand_type.png           人类手势 Emoji 🤚 (手背朝外的打字手势)
+; ==============================================================================
 class IndicatorArt {
-    static ink := 0xFF132E43
-    static white := 0xFFFFFEF2
-    static pi := 3.14159265
+    static pi         := 3.14159265
+    static sprites    := Map()
+    static walkFrames := 16
 
     static Clamp(t) => Max(0, Min(1, t))
     static Smooth(t) {
         t := this.Clamp(t)
-        return t*t*(3-2*t)
+        return t * t * (3 - 2 * t)
+    }
+    static EaseOutBack(t) {
+        t := this.Clamp(t)
+        c := 1.70158
+        u := t - 1
+        return 1 + (c + 1) * u * u * u + c * u * u
+    }
+    static EaseOutBounce(t) {
+        t := this.Clamp(t)
+        if (t < 1 / 2.75)
+            return 7.5625 * t * t
+        else if (t < 2 / 2.75)
+            return 7.5625 * (t -= 1.5 / 2.75) * t + 0.75
+        else if (t < 2.5 / 2.75)
+            return 7.5625 * (t -= 2.25 / 2.75) * t + 0.9375
+        else
+            return 7.5625 * (t -= 2.625 / 2.75) * t + 0.984375
+    }
+    static Pulse(u, a, b, fade := 0.12) {
+        if (u <= a || u >= b)
+            return 0
+        return this.Smooth((u - a) / fade) * this.Smooth((b - u) / fade)
+    }
+    static Atan2(y, x) {
+        if (x > 0)
+            return ATan(y / x)
+        if (x < 0)
+            return ATan(y / x) + (y >= 0 ? this.pi : -this.pi)
+        return (y > 0) ? (this.pi / 2) : (y < 0 ? (-this.pi / 2) : 0)
+    }
+    ; 计算让手掌根(+Y)始终指向目标肩部 (targetX, targetY) 的旋转角度 (度)
+    static WristAngleTo(hx, hy, targetX, targetY) {
+        return this.Atan2(-(targetX - hx), targetY - hy) * 180.0 / this.pi
     }
 
-    ; 保存父坐标系，局部缩放、旋转后再平移到锚点。
+    ; --- 角色 & 实拍道具 PNG 素材加载与释放 ---
+    static LoadSprites() {
+        this.DisposeSprites()
+        SplitPath(A_LineFile, , &libDir)
+        baseDir := libDir "\..\assets\indicator\"
+        if !DirExist(baseDir)
+            baseDir := A_ScriptDir "\assets\indicator\"
+
+        for name in ["maodie_normal", "banana_walk_strip", "banana_chill"] {
+            path := baseDir name ".png"
+            this.sprites[name] := FileExist(path) ? Gdip.LoadIconBitmap(path, 256) : 0
+        }
+        propDir := baseDir "props\"
+        for name in ["palm_tree", "beach_chair", "beach_chair_folded", "sunglasses"
+                   , "earbuds", "wood_desk", "laptop", "headset"
+                   , "coffee", "phone", "hand_emoji", "hand_type", "coconut_emoji"] {
+            path := propDir name ".png"
+            this.sprites[name] := FileExist(path) ? Gdip.LoadIconBitmap(path, 256) : 0
+        }
+    }
+
+    static DisposeSprites() {
+        for _, pBmp in this.sprites
+            if pBmp
+                Gdip.DisposeImage(pBmp)
+        this.sprites := Map()
+    }
+
+    static Sprite(name) => this.sprites.Get(name, 0)
+
+    ; --- 坐标系与基础原语 ---
     static Place(L, x, y, angle := 0, sx := 1, sy := unset) {
         DllCall("gdiplus\GdipSaveGraphics", "Ptr", L.g, "UInt*", &state := 0)
         DllCall("gdiplus\GdipTranslateWorldTransform", "Ptr", L.g, "Float", x, "Float", y, "Int", 0)
@@ -23,8 +106,7 @@ class IndicatorArt {
 
     static Back(L, state) => DllCall("gdiplus\GdipRestoreGraphics", "Ptr", L.g, "UInt", state)
 
-    ; 闭合轮廓：两坐标为线段终点，六坐标为三次贝塞尔的两个控制点及终点。
-    static Shape(L, color, border, x, y, segments*) {
+    static ShapeStyled(L, color, border, borderColor, x, y, segments*) {
         DllCall("gdiplus\GdipCreatePath", "Int", 0, "Ptr*", &path := 0)
         for v in segments {
             if (v.Length = 2)
@@ -36,22 +118,23 @@ class IndicatorArt {
         }
         DllCall("gdiplus\GdipClosePathFigure", "Ptr", path)
         if IsObject(color) {
-            ; 局部渐变用于屏幕反光，起止点与脸部一起运动。
             points := Buffer(16)
-            NumPut("Float",color.x1,"Float",color.y1,"Float",color.x2,"Float",color.y2,points)
-            DllCall("gdiplus\GdipCreateLineBrush", "Ptr", points, "Ptr", points.Ptr+8
+            NumPut("Float", color.x1, "Float", color.y1, "Float", color.x2, "Float", color.y2, points)
+            DllCall("gdiplus\GdipCreateLineBrush", "Ptr", points, "Ptr", points.Ptr + 8
                   , "UInt", color.start, "UInt", color.finish, "Int", 3, "Ptr*", &brush := 0)
-            ; 暗端保持透明，向屏幕方向逐渐加亮，避免出现硬边色块。
-            stops := Buffer(20), weights := Buffer(20)
-            NumPut("Float",0,"Float",0.42,"Float",0.62,"Float",0.82,"Float",1,stops)
-            NumPut("Float",0,"Float",0,"Float",0.14,"Float",0.65,"Float",1,weights)
-            DllCall("gdiplus\GdipSetLineBlend", "Ptr", brush, "Ptr", weights, "Ptr", stops, "Int", 5)
-        } else
+            if color.HasOwnProp("soft") && color.soft {
+                stops := Buffer(20), weights := Buffer(20)
+                NumPut("Float", 0, "Float", 0.35, "Float", 0.62, "Float", 0.84, "Float", 1, stops)
+                NumPut("Float", 0, "Float", 0.04, "Float", 0.28, "Float", 0.72, "Float", 1, weights)
+                DllCall("gdiplus\GdipSetLineBlend", "Ptr", brush, "Ptr", weights, "Ptr", stops, "Int", 5)
+            }
+        } else {
             DllCall("gdiplus\GdipCreateSolidFill", "UInt", color, "Ptr*", &brush := 0)
+        }
         DllCall("gdiplus\GdipFillPath", "Ptr", L.g, "Ptr", brush, "Ptr", path)
         DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
-        if border {
-            DllCall("gdiplus\GdipCreatePen1", "UInt", this.ink, "Float", border, "Int", 2, "Ptr*", &pen := 0)
+        if border > 0 {
+            DllCall("gdiplus\GdipCreatePen1", "UInt", borderColor, "Float", border, "Int", 2, "Ptr*", &pen := 0)
             DllCall("gdiplus\GdipSetPenLineJoin", "Ptr", pen, "Int", 2)
             DllCall("gdiplus\GdipDrawPath", "Ptr", L.g, "Ptr", pen, "Ptr", path)
             DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
@@ -59,350 +142,756 @@ class IndicatorArt {
         DllCall("gdiplus\GdipDeletePath", "Ptr", path)
     }
 
-    static Dot(L, color, x, y, r, border := 0) {
-        Gdip.FillEllipse(L, color, x-r, y-r, 2*r, 2*r)
-        if border
-            Gdip.DrawEllipse(L, this.ink, border, x-r, y-r, 2*r, 2*r)
+    static Dot(L, color, x, y, r, border := 0, borderColor := 0x551A222C) {
+        Gdip.FillEllipse(L, color, x - r, y - r, 2 * r, 2 * r)
+        if border > 0
+            Gdip.DrawEllipse(L, borderColor, border, x - r, y - r, 2 * r, 2 * r)
     }
 
-    static Star(L, x, y, r, color := 0xFFFFD452) {
-        if r < 0.2
+    static Shadow(L, cx, cy, rx, ry, alpha := 95) {
+        Gdip.FillRadialEllipse(L, cx - rx, cy - ry, 2 * rx, 2 * ry
+                             , (alpha << 24) | 0x10161E, 0x0010161E)
+    }
+
+    static GlintStar(L, x, y, r, alpha := 255) {
+        if (r < 0.3 || alpha <= 4)
             return
-        a := r*0.25
-        this.Shape(L, color, Min(1, r/4), x, y-r, [x+a,y-a], [x+r,y], [x+a,y+a]
-                 , [x,y+r], [x-a,y+a], [x-r,y], [x-a,y-a])
+        a := r * 0.18
+        c := (alpha << 24) | 0xFFFFFF
+        this.ShapeStyled(L, c, 0, 0, x, y - r, [x + a, y - a], [x + r, y], [x + a, y + a]
+                       , [x, y + r], [x - a, y + a], [x - r, y], [x - a, y - a])
+        Gdip.FillRadialEllipse(L, x - r * 0.7, y - r * 0.7, r * 1.4, r * 1.4
+            , (Round(alpha * 0.65) << 24) | 0xFFF7CC, 0x00FFF7CC)
     }
 
-    ; 画布在工作区底边自然裁切，树和鱼共用这条水平线。
-    static horizon := 64
-
-    static Life(L, t) {
-        this.Palm(L, t)
-        if t < 0.34 {
-            ; 树冠先破水，沿树干到根部依次带出较小的水花。
-            this.PalmSplash(L, (t-0.025)/0.29,  6, 1)
-            this.PalmSplash(L, (t-0.042)/0.21, 32, 0.65)
-            this.PalmSplash(L, (t-0.055)/0.19, 55, 0.48)
-        }
-        if t < 1 {
-            this.Leap(L, (t-0.09)/0.38, -142, -57, 30, 1, 0xFFFF914A)
-            this.Leap(L, (t-0.34)/0.32, -123, -69, 17, 0.66, 0xFF52E0E1)
-            this.Leap(L, (t-0.56)/0.29, -71, -8, 23, 0.83, 0xFFFFAD49)
+    static VibWaves(L, cx, cy, spread, intensity, hex := "FFFFFF") {
+        if (intensity <= 0.02)
+            return
+        a := Round(210 * intensity)
+        c := Gdip.Argb(hex, a)
+        for side in [-1, 1] {
+            for k in [0, 1] {
+                dx := side * (spread + k * 2.4)
+                h := 3.6 + k * 1.8
+                Gdip.DrawBezier(L, c, 1.0 - k * 0.2
+                    , cx + dx, cy - h
+                    , cx + dx + side * 2.0, cy - h * 0.45
+                    , cx + dx + side * 2.0, cy + h * 0.45
+                    , cx + dx, cy + h)
+            }
         }
     }
 
-    ; 树干的局部向量为 (-41,-41)，转到 -45° 时与底边平行。
-    ; 从水平线下方起摆，阻尼回弹后停在原来的斜角。
-    static PalmAngle(t) {
-        phase := 19.2*t
-        return -66*Exp(-0.68*phase)*(Cos(phase)+0.68*Sin(phase))*(1-t*t)
+    static StepDust(L, x, y, phase, alpha := 1.0) {
+        for i in [0, 1, 2] {
+            p := Mod(phase + i * 0.33, 1.0)
+            dx := p * 12.0 + i * 2.5
+            dy := -p * 4.5 - 1.0
+            r  := (2.6 + p * 2.2) * (1 - 0.5 * p)
+            a  := Round(115 * (1 - p) * alpha)
+            if (a > 6)
+                Gdip.FillRadialEllipse(L, x + dx - r, y + dy - r * 0.8, 2 * r, 1.6 * r
+                    , Gdip.Argb("F5E6C8", a), 0x00F5E6C8)
+        }
     }
 
-    static Palm(L, t) {
-        angle := this.PalmAngle(t)
-        tree := this.Place(L, 64, this.horizon, angle)
-        this.Shape(L, 0xFFB9663D, 1.9, -7,5, [-12,-15,-23,-29,-43,-39], [-40,-44]
-                 , [-19,-34,-5,-19,6,-3], [6,5])
-        this.Shape(L, 0xFFFFB658, 0, -6,4, [-11,-16,-25,-30,-40,-39]
-                 , [-20,-29,-6,-14,-2,4])
-        for i, dx in [-5,-10,-16,-23,-32]
-            Gdip.DrawLine(L, 0xFF834328, 1.5, dx-3,-7*i+1.6, dx+3,-7*i-2)
-        ; 树冠比树干稍晚回弹，叶片在出水时展开。
-        lag := this.PalmAngle(Max(0,t-0.026))-angle
-        crown := this.Place(L, -41,-41, lag*0.75)
-        spread := 0.57+0.43*this.Smooth((t-0.025)/0.15)
-        ; 树冠横向展开到树干两侧，深色下垂叶托住上方的亮叶。
-        for i, angle in [89, 138, 225, -48, 175, 8] {
-            wave := (1-t)*Sin(t*17-i)*6
-            length := i<=2 ? 1.05 : i<=4 ? 1.13 : 1.38
-            leaf := this.Place(L, 0,0, angle+wave, spread*length, (i=2 || i=3 || i=5 ? -1.48 : 1.48)*spread)
-            this.Shape(L, i<=2 ? 0xFF139786 : i<=4 ? 0xFF8CDE65 : 0xFF31CB90, 1.42
-                , 0,0, [6,-12,22,-11,27,4], [18,-0.5], [15,-4], [15,-0.3], [10,-1]
-                , [7,-3.5], [7,0], [0,2])
-            this.Shape(L, 0x84DCFF99, 0, 2,-2, [7,-8,17,-8,23,-1], [14,-6,9,-5,2,-2])
-            this.Back(L, leaf)
+    ; 绘制可旋转、可手势渐变切换 (🤚 <-> 🤏) 的 Emoji 手
+    ; morph: 0 = 手背打字 🤚, 1 = 捏取道具 🤏
+    static DrawMorphHand(L, x, y, angle, flipX, morph, size := 11.6, alpha := 1.0) {
+        if (alpha <= 0.01)
+            return
+        backBmp  := this.Sprite("hand_type")
+        pinchBmp := this.Sprite("hand_emoji")
+        g := this.Place(L, x, y, angle, flipX, 1.0)
+        if (morph < 0.99 && backBmp)
+            Gdip.DrawImageAlpha(L, backBmp, -size * 0.46, -size * 0.56, size * 0.94, size * 1.12, alpha * (1 - morph))
+        if (morph > 0.01 && pinchBmp)
+            Gdip.DrawImageAlpha(L, pinchBmp, -size * 0.56, -size * 0.52, size * 1.15, size * 1.06, alpha * morph)
+        this.Back(L, g)
+    }
+
+    ; --- 道具从起点移到终点的时间曲线 (支持中途打断时从精确位置倒退收回，绝不瞬移到目标位!) ---
+    static PropTravel(fromX, fromY, toX, toY, frame) {
+        vis := frame.visible
+        useCurve := frame.fromToggle || (frame.HasOwnProp("interrupted") && frame.interrupted)
+        if !useCurve {
+            return { x: toX, y: toY, scale: vis, alpha: vis, p: 1.0 }
         }
-        fruit := this.Place(L, 0,0,0,spread)
-        this.Dot(L, 0xFF87422A, -3,2,4,1.6)
-        this.Dot(L, 0xFFDE8643, 3,3,4.3,1.6)
-        this.Dot(L, 0xFFFFDB8E, 2,1.6,1.35)
-        this.Back(L, fruit)
-        this.Back(L, crown)
+        if (frame.t <= 0.21) {
+            return { x: fromX, y: fromY, scale: 0.0, alpha: 0.0, p: 0.0 }
+        }
+        u := this.Clamp((frame.t - 0.22) / 0.34)
+        e := this.EaseOutBack(u)
+        arc := Sin(u * this.pi) * 6.5
+        return {
+            x: fromX + (toX - fromX) * e,
+            y: fromY + (toY - fromY) * e - arc,
+            scale: (0.25 + 0.75 * this.Smooth(u / 0.38)) * vis,
+            alpha: this.Smooth((frame.t - 0.21) / 0.08) * vis,
+            p: e
+        }
+    }
+
+    ; ==========================================================================
+    ; LIFE 模式: 实拍椰树厚沙滩 + 香蕉猫 GIF 走路拖椅稳躺 + 单边耳塞/贴身手机/小红杠
+    ; ==========================================================================
+    static Life(L, t, states := "") {
+        if !IsObject(states)
+            states := this.EmptyStates()
+        awake := states["awake"]
+        mic   := states["mic"]
+        alarm := states["shutdown"]
+        sms   := states["sms"]
+
+        this.LifeBeach(L)
+        this.LifePalmPhoto(L, t)
+
+        ; 仅单独戴墨镜时微微仰头；耳机/手机小物件切换时香蕉猫保持淡定不弹动
+        settle := this.Smooth((t - 0.86) / 0.14)
+        catAng := 0.0
+        if (awake.visible > 0.01 && awake.fromToggle && awake.t > 0.34 && awake.t < 0.70)
+            catAng += 4.0 * this.Pulse(awake.t, 0.34, 0.70, 0.08)
+
+        ; 4) 香蕉猫 16 帧 GIF 走路拖椅 -> 展开红白条纹沙滩椅 -> 准确躺到靠近椰树下的较小椅面上!
+        ; 躺椅紧凑移至椰树下 (12.0, 61.5)，香蕉猫稳躺 (14.0, 39.2)
+        if (t < 0.44) {
+            u := this.Clamp((t - 0.02) / 0.42)
+            gifFrame := Mod(Floor(u * 48), this.walkFrames)
+            steps := 6.0
+            stepPhase := u * steps
+            stepFrac  := stepPhase - Floor(stepPhase)
+            hop       := Sin(stepFrac * this.pi) * 3.5
+            sign      := Mod(Floor(stepPhase), 2) = 0 ? 1 : -1
+            waddle    := sign * (8.0 * Sin(stepFrac * this.pi) + 2.0)
+
+            catX := 74 - 62 * u               ; 74 -> 12 (椰树下!)
+            catY := 60.5 - hop
+
+            this.StepDust(L, catX + 5, 60.5, stepPhase * 0.5, 0.85)
+            this.Shadow(L, catX + 4, 61.5, 11.5, 2.4, 75)
+            this.DrawChairPhotoFolded(L, catX + 10, catY - 10 + hop * 0.2, -26 + waddle * 0.7)
+            this.DrawBananaGifWalk(L, catX, catY, waddle, gifFrame, 1.0)
+        } else if (t < 0.68) {
+            u := this.Clamp((t - 0.44) / 0.24)
+            brake := this.Pulse(u, 0.0, 0.24, 0.06)
+            retreat := this.Smooth((u - 0.10) / 0.54)
+            gifFrame := Mod(Floor(u * 26), this.walkFrames)
+
+            catX := 12 - 16 * retreat         ; 12 -> -4
+            hop  := Abs(Sin(retreat * 2.0 * this.pi)) * 3.2 * (1 - retreat)
+            lean := -12 * brake + 14 * this.Pulse(u, 0.20, 0.65, 0.12)
+
+            this.Shadow(L, catX, 61.5, 8.0, 2.2, 65)
+            this.DrawBananaGifWalk(L, catX, 60.5 - hop, lean, gifFrame, 1.0
+                                 , 1 + 0.06 * brake, 1 - 0.05 * brake)
+
+            drop := this.EaseOutBounce(Min(1, u / 0.34))
+            fold := this.EaseOutBack(this.Clamp((u - 0.22) / 0.74))
+            chairX := 20 - 8 * drop           ; 20 -> 12
+            chairY := 48 + 13.5 * drop        ; 48 -> 61.5
+            this.Shadow(L, chairX, 61.8, 8.5 + 11 * Min(1.1, fold), 2.8, Round(60 + 35 * Min(1, fold)))
+            if (u > 0.22 && u < 0.72) {
+                puff := this.Pulse(u, 0.22, 0.72, 0.16)
+                Gdip.FillRadialEllipse(L, chairX - 18, 57.0, 34, 7.5
+                    , Gdip.Argb("F2DFC0", Round(90 * puff)), 0x00F2DFC0)
+            }
+            this.DrawChairPhotoOpen(L, chairX, chairY, Max(0.28, fold))
+        } else {
+            lie := this.Clamp((t - 0.68) / 0.24)
+            landT := this.Clamp((t - 0.84) / 0.16)
+            bounce := (t > 0.84) ? Sin(landT * 5.2 * this.pi) * Exp(-3.8 * landT) * (1 - landT) : 0
+            dip := 0.8 * this.Smooth((lie - 0.60) / 0.38) + 2.2 * bounce
+            landSquash := 0.07 * bounce
+
+            this.Shadow(L, 12, 61.8, 19.5, 2.8, 95)
+            this.DrawChairPhotoOpen(L, 12, 61.5 + dip * 0.4, 1.0, 1.0 - 0.03 * bounce)
+
+            targetCatX := 14.0
+            targetCatY := 39.2 + dip
+            if (lie < 0.999) {
+                e := this.Smooth(lie)
+                arcX := -4 + (targetCatX + 4) * e
+                arcY := 51 - 13 * 4 * e * (1 - e) + (targetCatY - 51) * e
+                if (e < 0.46)
+                    this.DrawBananaGifWalk(L, arcX, arcY + 10 * (1 - e * 0.5), 42 * e, 3, 1.0, 0.92, 1.10)
+                else
+                    this.DrawBananaChill(L, arcX, arcY, (1 - e) * 16, 1.0, awake, mic, sms, 0
+                                       , 1 + landSquash, 1 - landSquash)
+            } else {
+                this.DrawBananaChill(L, targetCatX, targetCatY, catAng * settle, 1.0
+                                   , awake, mic, sms, settle, 1 + landSquash, 1 - landSquash)
+            }
+        }
+
+        ; Life 定时关机: 小巧 Emoji 椰子 🥥 放在椰子树干脚下沙地上 (关机=普通椰子，重启=带柔和黄点光晕!)
+        if (alarm.visible > 0.01 && settle > 0.01) {
+            v := alarm.visible * settle
+            s := v * (1 + 0.14 * alarm.pop)
+            isReboot := (alarm.HasOwnProp("action") && alarm.action = "-r")
+            cx := 44.5
+            dropY := alarm.fromToggle ? (1 - this.EaseOutBounce(Min(1, alarm.t * 2.2))) * -38.0 : 0.0
+            cy := 56.5 + dropY
+            shScale := s * (1 - Min(0.6, Abs(dropY) / 48.0))
+            this.Shadow(L, cx, 61.0, 4.5 * shScale, 1.3 * shScale, Round(78 * v))
+            if isReboot
+                Gdip.FillRadialEllipse(L, cx - 6.8 * s, cy - 6.8 * s, 13.6 * s, 13.6 * s
+                    , Gdip.Argb("FFD000", Round(120 * v)), 0x00FFD000)
+            if (coBmp := this.Sprite("coconut_emoji")) {
+                sz := 9.4 * s
+                Gdip.DrawImageAlpha(L, coBmp, cx - sz * 0.5, cy - sz * 0.5, sz, sz, v)
+            }
+            if isReboot
+                this.Dot(L, Gdip.Argb("FFCC00", Round(245 * v)), cx + 3.8 * s, cy - 3.4 * s, 1.35 * s)
+        }
+    }
+
+    static LifeBeach(L) {
+        ; 沙滩左边收紧至 x≈-18，紧凑饱满不占桌面左侧
+        left := -16
+        Gdip.FillRadialEllipse(L, left - 20, 45, 58, 20, Gdip.Argb("38B2CE", 120), 0x0038B2CE)
+        Gdip.DrawBezier(L, Gdip.Argb("E8FBFF", 135), 1.05
+            , left - 12, 53.0, left + 2, 47.5, 16, 46.5, 30, 47.2)
+        this.ShapeStyled(L, {x1: 0, y1: 44, x2: 0, y2: 66, start: 0xFFECD2A2, finish: 0xFFB88C54}, 0, 0
+            , left - 8, 66
+            , [left + 2, 54, left + 14, 46.5, 10, 45.0]
+            , [30, 44.0, 50, 44.5, 67, 47.0]
+            , [67, 66])
+        this.ShapeStyled(L, {x1: 0, y1: 46, x2: 0, y2: 56, start: 0x55FFF6DC, finish: 0x00FFF6DC}, 0, 0
+            , left + 4, 56, [left + 16, 48.5, 18, 46.0, 44, 46.8], [66, 48.8], [66, 56])
+        Gdip.DrawBezier(L, Gdip.Argb("9A6E3B", 55), 1.1
+            , left + 4, 59.5, 12, 57.0, 34, 57.8, 60, 59.2)
+    }
+
+    static LifePalmPhoto(L, t) {
+        bmp := this.Sprite("palm_tree")
+        if !bmp
+            return
+        phase := 12.5 * t
+        sway := -15 * Exp(-0.62 * phase) * (Cos(phase) + 0.55 * Sin(phase)) * (1 - t * t)
+        breeze := Sin(t * 8) * 1.1 * (1 - t)
+        ; 椰子树加高 (h=94)，树冠高高架在香蕉猫和沙滩椅上方，绝不碰到!
+        tree := this.Place(L, 51, 63, sway + breeze - 5.0)
+        this.Shadow(L, 0, 1.0, 14, 3.0, 88)
+        w := 62.0, h := 94.0
+        Gdip.DrawImage(L, bmp, -w * 0.52, -h + 2, w, h)
         this.Back(L, tree)
     }
 
-    static PalmSplash(L, u, x, size) {
-        if (u <= 0 || u >= 1)
+    static DrawChairPhotoFolded(L, x, y, angle) {
+        bmp := this.Sprite("beach_chair_folded")
+        if !bmp
             return
-        ; 贴着底边的浪尖先翻起再塌下，水珠继续沿各自的抛物线落回底边。
-        crest := Sin(this.pi*this.Clamp(u/0.52))
-        if crest > 0.01 {
-            foam := this.Place(L, x,this.horizon, 0, size*(0.65+u), size*crest)
-            this.Shape(L, 0xFF19B9DF, 1, -24,2, [-20,-3,-18,-4,-12,-2]
-                     , [-14,-11,-24,-11,-22,-15], [-18,-18,-8,-11,-6,-6]
-                     , [-5,-9,-8,-21,-4,-20], [1,-19,-3,-8,3,-6]
-                     , [6,-10,10,-14,13,-11], [15,-8,7,-6,9,-2]
-                     , [14,-5,20,-3,22,2])
-            this.Shape(L, 0xFFABF9FF, 0, -17,2, [-9,-6,-8,1,-6,-1]
-                     , [-6,-8,-2,-10,0,-3], [2,-5,6,-7,5,-2], [12,-1], [15,2])
-            this.Back(L, foam)
+        g := this.Place(L, x, y, angle)
+        w := 9.8, h := 31.0
+        Gdip.DrawImage(L, bmp, -w * 0.5, -h * 0.5, w, h)
+        this.Back(L, g)
+    }
+
+    static DrawChairPhotoOpen(L, x, y, foldX := 1.0, sy := 1.0) {
+        bmp := this.Sprite("beach_chair")
+        if !bmp
+            return
+        g := this.Place(L, x, y, 0, foldX, sy)
+        w := 31.5, h := 38.0
+        Gdip.DrawImage(L, bmp, -w * 0.50, -h + 2.0, w, h)
+        this.Back(L, g)
+    }
+
+    static DrawBananaGifWalk(L, x, y, angle, frameIdx, alpha := 1.0, sx := 1.0, sy := 1.0) {
+        strip := this.Sprite("banana_walk_strip")
+        g := this.Place(L, x, y, angle, sx, sy)
+        w := 15.5, h := 36.5
+        if strip
+            Gdip.DrawImageFrame(L, strip, frameIdx, this.walkFrames, -w * 0.5, -h + 1.8, w, h, alpha)
+        this.Back(L, g)
+    }
+
+    static DrawBananaChill(L, x, y, angle, alpha, awake, mic, sms, settle, sx := 1.0, sy := 1.0) {
+        bmp := this.Sprite("banana_chill")
+        if !bmp
+            return
+        g := this.Place(L, x, y, angle, sx, sy)
+        w := 26.0, h := 35.0
+        left := -w * 0.50, top := -h * 0.52
+        Gdip.DrawImageAlpha(L, bmp, left, top, w, h, alpha)
+
+        if (mic.visible > 0.01 && settle > 0.01)
+            this.BananaSingleEarbud(L, left, top, w, h, mic, settle)
+
+        if (sms.visible > 0.01 && settle > 0.01)
+            this.BananaPocketPhone(L, left, top, w, h, sms, settle)
+
+        if (awake.visible > 0.01 && settle > 0.01)
+            this.BananaHandSunglasses(L, left, top, w, h, awake, settle)
+
+        this.Back(L, g)
+    }
+
+    ; 香蕉猫戴墨镜: 直接从脑袋水平侧向穿入贴脸上 (无头顶上方带下弧线!)，小手 🤏 捏鼻梁正中!
+    static BananaHandSunglasses(L, left, top, w, h, awake, settle) {
+        v := awake.visible * settle
+        sgBmp := this.Sprite("sunglasses")
+        toX := left + w * 0.52, toY := top + h * 0.45
+        fromX := left + w * 0.16, fromY := toY + 0.5
+
+        isInt := awake.HasOwnProp("interrupted") && awake.interrupted
+        useAnim := awake.fromToggle || isInt
+        if !useAnim {
+            sx := toX, sy := toY, sc := v, sa := v, p := 1.0
+        } else if (awake.t <= 0.18) {
+            sx := fromX, sy := fromY, sc := 0.0, sa := 0.0, p := 0.0
+        } else {
+            u := this.Clamp((awake.t - 0.18) / 0.34)
+            p := this.EaseOutBack(u)
+            ; 纯直线水平侧向穿入脑袋，绝不往上画抛物线!
+            sx := fromX + (toX - fromX) * p
+            sy := fromY + (toY - fromY) * p
+            sc := (0.45 + 0.55 * this.Smooth(u / 0.35)) * (isInt ? 1.0 : v)
+            sa := this.Smooth((awake.t - 0.18) / 0.07) * v
         }
-        for drop in [[-46,21,0.84,2.5],[-30,36,1,2],[-15,25,0.72,1.6],[9,29,0.9,2.2],[26,14,0.65,1.8]] {
-            v := u/drop[3]
-            if v >= 1
-                continue
-            dx := drop[1], h := drop[2]
-            px := x+size*dx*v
-            py := this.horizon-4*size*h*v*(1-v)
-            r := size*drop[4]*(1-0.4*v)
-            tilt := ATan((8*v-4)*h/dx)*180/this.pi
-            bead := this.Place(L, px,py, tilt, r*(1+Abs(2*v-1)), r)
-            this.Dot(L, 0xFF54DDF6, 0,0,1,0.32)
-            this.Dot(L, 0xE9FFFFFF, -0.25,-0.3,0.36)
-            this.Back(L, bead)
+
+        if (sgBmp && sa > 0.01) {
+            sgAng := 18.0 - 10.0 * (1 - p)
+            sg := this.Place(L, sx, sy, sgAng, sc * settle)
+            sw := 16.5, sh := 6.4
+            Gdip.DrawImageAlpha(L, sgBmp, -sw * 0.5, -sh * 0.5, sw, sh, sa * settle)
+            if (awake.fromToggle && awake.t > 0.48 && awake.t < 0.84) {
+                gPulse := this.Pulse(awake.t, 0.48, 0.84, 0.10)
+                this.GlintStar(L, 3.8, -1.2, 3.8 * gPulse, Round(255 * gPulse * v))
+            }
+            this.Back(L, sg)
+        }
+
+        ; 小手 🤏 捏墨镜鼻梁正中，水平穿入贴上后原路收回
+        if (useAnim && awake.t > 0.04 && awake.t < 0.90) {
+            u := awake.t
+            pinchOffX := -3.5, pinchOffY := -0.3
+            if (u < 0.58) {
+                hx := sx + pinchOffX, hy := sy + pinchOffY
+                hAng := 8 + 10 * p
+                hAlpha := v * this.Smooth((u - 0.10) / 0.10)
+            } else {
+                ret := this.Smooth((u - 0.58) / 0.30)
+                hx := (toX + pinchOffX) + (fromX - (toX + pinchOffX)) * ret
+                hy := (toY + pinchOffY) + (fromY - (toY + pinchOffY)) * ret
+                hAng := 18 - 14 * ret
+                hAlpha := v * (1 - this.Smooth((u - 0.68) / 0.22))
+            }
+            this.DrawMorphHand(L, hx, hy, hAng, 1, 1.0, 6.4, hAlpha * settle)
         }
     }
 
-    ; 抛物线的切线决定鱼头朝向，尾鳍独立拍动，水花有各自的抛射速度。
-    static Leap(L, u, left, right, height, size, tint) {
-        if (u < 0 || u > 1.5)
+    static BananaSingleEarbud(L, left, top, w, h, mic, settle) {
+        v := mic.visible * settle
+        ebBmp := this.Sprite("earbuds")
+        if !ebBmp
             return
-        ; 鱼保持原尺寸穿过底边，起跳和入水时各有一小簇水花。
-        this.Splash(L, (u-0.04)*2.7, left+(right-left)*0.1, this.horizon)
-        this.Splash(L, (u-0.84)*2.4, right-(right-left)*0.1, this.horizon)
-        if u >= 1
-            return
-        depth := 19*size
-        arc := height+depth
-        angle := ATan((8*u-4)*arc/(right-left))*180/this.pi
-        fish := this.Place(L, left+(right-left)*u, this.horizon+depth-4*u*(1-u)*arc, angle, size)
-        tail := this.Place(L, -8,0, 24*Sin(17*u))
-        this.Shape(L, tint, 1.7, 2,0, [-9,-7], [-7,0], [-9,7])
-        this.Back(L, tail)
-        this.Shape(L, tint, 1.4, -4,-4, [-6,-10], [0,-10,3,-7,4,-4])
-        this.Shape(L, tint, 1.6, -10,0, [-5,-10,9,-9,12,0], [7,9,-4,9,-10,0])
-        this.Shape(L, this.white, 0, -6,2, [0,4,6,3,10,0], [6,7,-2,7,-6,2])
-        this.Shape(L, tint, 1.2, 0,0, [-5,2], [-6,6,-1,6,0,0])
-        this.Dot(L, this.ink, 5,-2,1.8)
-        this.Dot(L, this.white, 5.4,-2.4,0.55)
-        this.Back(L, fish)
+        slide := mic.fromToggle ? (1 - this.EaseOutBack(Min(1, mic.t * 2.6))) * 3.8 : 0
+        ex := left + w * 0.79
+        ey := top  + h * 0.57 + slide
+        g := this.Place(L, ex, ey, 18.0, v)
+        ew := 3.5, eh := 21.0
+        Gdip.DrawImageAlpha(L, ebBmp, -ew * 0.5, -1.3, ew, eh, v)
+        this.Back(L, g)
     }
 
-    static Splash(L, u, x, y) {
-        if (u <= 0 || u >= 1)
+    static BananaPocketPhone(L, left, top, w, h, sms, settle) {
+        v := sms.visible * settle
+        pBmp := this.Sprite("phone")
+        if !pBmp
             return
-        for i, v in [-19,-7,6,21]
-            this.Dot(L, 0xFF59E5F9, x+v*u, y-(i=2 ? 46 : 30)*u*(1-u), 2.5*(1-u), 0.7*(1-u))
+        slide := sms.fromToggle ? (1 - this.EaseOutBack(Min(1, sms.t * 2.6))) * 4.2 : 0
+        ring  := sms.fromToggle ? this.Pulse(sms.t, 0.10, 0.80, 0.10) : 0
+        vibX  := Sin(sms.t * 58) * 0.9 * ring
+        px    := left + w * 0.24 + vibX
+        py    := top  + h * 0.66 + slide
+
+        g := this.Place(L, px, py, -16.0 + vibX * 3.0, v)
+        pw := 6.4, ph := 12.2
+        Gdip.DrawImageAlpha(L, pBmp, -pw * 0.5, -ph * 0.5, pw, ph, v)
+        if (ring > 0.02)
+            this.VibWaves(L, 0, 0, 4.8, ring, "7DD3FC")
+        this.Back(L, g)
     }
 
-    static Work(L, t, states) {
-        scene := this.Place(L, 0,-7)
-        mic := states["mic"], sms := states["sms"], awake := states["awake"]
-        light := awake.visible*(0.86+0.14*Cos(awake.t*6*this.pi))
-        ; 开启常亮时，屏幕的冷光渐亮，猫咪轻眨眼睛。
-        wakeBlink := Max(0,1-Abs(awake.t-0.26)*15)*light
-        ; 橘猫从桌下探头，敲键分两段，末尾收爪、眨眼。
-        fur := 0xFFFFB357
-        stripe := 0xFFDE6F35
-        ink := this.ink
-        cream := 0xFFFFF3D5
-        pop := this.Smooth(t/0.14)
-        typing := this.Smooth((t-0.12)/0.08)*this.Smooth((0.92-t)/0.12)
-        beat := t*14*this.pi + 0.45*Sin(17*t)
-        nod := typing*Cos(beat*2)
-        ; 桌面固定在下沿，头和两只爪子各有自己的旋转支点。
-        cat := this.Place(L, 0, 57*(1-pop)-4*Sin(t*27)*Exp(-6*t)*(1-t))
-        tail := this.Place(L, 13,55, 15*(1-t)*Sin(16*t))
-        this.Shape(L, fur, 2, 2,6, [-13,5,-18,-19,-10,-18], [-5,-18,-12,-4,5,-4])
-        Gdip.DrawLine(L, stripe, 2.5, -11,-10,-7,-11)
-        this.Back(L, tail)
-        this.Shape(L, fur, 2, 6,61, [5,29,32,22,39,59])
-        Gdip.FillEllipse(L, cream, 15,34,21,25)
-        head := this.Place(L, 23,24+nod, 3*typing*Sin(beat)-4*(1-t)*Sin(9*t))
-        ear := 2*Sin(42*t)*Max(0,1-Abs(t-0.64)*8)
-        face := [-18,-6, [-19,-25+ear,-16,-25+ear,-6,-14], [0,-16,5,-15,8,-14]
-                        , [18,-24,20,-24,19,-4], [29,20,-27,21,-18,-6]]
-        this.Shape(L, fur, 2.1, face*)
-        this.Shape(L, 0xFFFF8C83, 0, -15,-9, [-15,-17+ear], [-9,-12])
-        this.Shape(L, 0xFFFF8C83, 0, 12,-12, [17,-17], [16,-8])
-        for x in [-5,1,7]
-            Gdip.FillRoundRect(L, stripe, x-1.4,-13,2.8,x=1 ? 6 : 4,1.4)
-        this.Shape(L, cream, 0, -17,2, [-9,6,-5,-1,3,-1], [11,-1,11,5,18,2]
-                 , [14,16,-11,17,-17,2])
-        if light > 0 {
-            reflection := {x1: -21, y1: -23, x2: 14, y2: 11, start: 0x006DE8FE
-                         , finish: Gdip.Argb("72ECFF", Round(245*light))}
-            this.Shape(L, reflection, 1.8, face*)
-            this.Shape(L, Gdip.Argb("C9FFFF", Round(235*light)), 0
-                     , -5,11, [7,12,19,5,18,-3], [22,6,12,12,-5,11])
+    ; ==========================================================================
+    ; WORK 模式: 白色 3D 办公桌 + 耳机在猫后 + 猫在桌上方 + 真正双手切换手势/旋转 (绝不出现三只手!)
+    ; ==========================================================================
+    static Work(L, t, states := "") {
+        if !IsObject(states)
+            states := this.EmptyStates()
+        scene := this.Place(L, 0, -7)
+
+        mic   := states["mic"]
+        sms   := states["sms"]
+        awake := states["awake"]
+        alarm := states["shutdown"]
+
+        pop := this.EaseOutBack(this.Clamp(t / 0.14))
+        pauseMid := this.Pulse(t, 0.50, 0.65, 0.03)
+        typing := this.Smooth((t - 0.12) / 0.06) * this.Smooth((0.94 - t) / 0.10) * (1 - pauseMid)
+        beat := t * 24 * this.pi
+        light := awake.visible * (0.86 + 0.14 * Cos(awake.t * 6 * this.pi))
+
+        ; 左手负责瑞幸咖啡 (awake) 与头戴耳机 (mic)；右手负责从底部掏手机 (sms)!
+        ; 中途打断收回时 (interrupted) 手也跟着把道具收回键盘，绝不脱节!
+        leftTask := ""
+        bestL := 0.96
+        for taskName in ["awake", "mic"] {
+            fr := states[taskName]
+            busy := (fr.fromToggle && fr.t < bestL) || (fr.HasOwnProp("interrupted") && fr.interrupted && fr.offT < 1)
+            if (fr.visible > 0.01 && busy) {
+                bestL := fr.t
+                leftTask := taskName
+            }
         }
-        blink := Max(wakeBlink,1-Abs(t-0.43)*30,1-Abs(t-0.9)*27)
-        for side in [-1,1] {
-            x := 2+side*8
-            Gdip.FillEllipse(L, 0xFFFF9077, x-3,2,6,2.6)
-            h := 3.3-2.7*blink
-            Gdip.FillRoundRect(L, ink, x-2,-1-h,4.6,2*h,2.3)
-            if blink < 0.5
-                this.Dot(L, this.white, x+1,-2.4,0.85)
-            if (light > 0 && blink < 0.4)
-                Gdip.DrawLine(L, Gdip.Argb("72F5FF", Round(255*light)), 1.45, x,0.5,x+1.4,0.1)
-            Gdip.DrawLine(L, ink, 1.2, side*14,1,side*22,-1)
-            Gdip.DrawLine(L, ink, 1.2, side*14,4,side*21,6)
+        smsBusy := (sms.fromToggle && sms.t < 0.96) || (sms.HasOwnProp("interrupted") && sms.interrupted && sms.offT < 1)
+        rightTask := (sms.visible > 0.01 && smsBusy) ? "sms" : ""
+
+        catDx := 0.0, catDy := 0.0, catAng := 0.0
+        catSx := 1.0, catSy := 1.0
+        pausePaws := pauseMid
+
+        if (pauseMid > 0.01) {
+            catSx  += 0.05 * pauseMid
+            catSy  += 0.05 * pauseMid
+            catAng += 3.0 * pauseMid
         }
-        this.Shape(L, ink, 0, 0,1, [5,1], [2.5,4])
-        this.Shape(L, ink, 0, -2,4, [-1,5,1,5,2.5,2.5], [4,5,6,5,7,4]
-                  , [7,7,4,7,2.5,5], [1,7,-2,7,-2,4])
-        if mic.visible > 0.01
-            this.Headphones(L, mic)
-        ; 气泡尖角固定在两耳中间，随点头一起移动，并为耳机头梁留出间距。
-        this.DrawStatus(L, "sms", sms, 1,-27,1.28,12)
-        this.Back(L, head)
+        if (mic.visible > 0.01 && mic.fromToggle) {
+            hit := this.Pulse(mic.t, 0.40, 0.80, 0.07)
+            squash := this.Pulse(mic.t, 0.40, 0.60, 0.05)
+            catDy  += 2.6 * squash
+            catSx  += 0.07 * squash
+            catSy  -= 0.07 * squash
+            catAng += Sin(mic.t * 36) * Exp(-2.6 * Max(0, mic.t - 0.35)) * 7.0 * hit
+        } else if (!mic.active && mic.offT < 1) {
+            catDy -= 2.2 * Sin(mic.offT * this.pi)
+        }
+        if (awake.visible > 0.01 && awake.fromToggle) {
+            jolt := this.Pulse(awake.t, 0.40, 0.60, 0.05)
+            rush := this.Pulse(awake.t, 0.62, 0.98, 0.08)
+            catDx  -= 1.8 * jolt
+            catAng -= 5.5 * jolt
+            if (rush > 0.01) {
+                typing := Max(typing, rush * 1.15)
+                beat   := awake.t * 28 * this.pi
+            }
+        }
+        if (sms.visible > 0.01 && sms.fromToggle) {
+            look := this.Pulse(sms.t, 0.34, 0.82, 0.08)
+            catDy  += 1.4 * look
+            catAng += 4.5 * look
+        }
+
+        effTyping := typing * (1 - 0.85 * pausePaws)
+        nod := effTyping * (Cos(beat * 2) * 1.8 - 0.6)
+        typeTilt := 4.4 * effTyping * Sin(beat)
+
+        baseY := 46 * (1 - pop)
+        catPivotX := 25.0 + catDx
+        catPivotY := 30.5 + baseY + nod + catDy
+        headTilt  := typeTilt + catAng
+
+        ; 层级 1: 白色 3D 透视办公桌面 (底层背景!)
+        this.WorkWhiteOfficeDesk(L)
+
+        ; 层级 2: 耳机在猫之后 + 缩小后的西装圆头耄耋在桌面上方
+        cat := this.Place(L, catPivotX, catPivotY, headTilt, catSx, catSy)
+        if (mic.visible > 0.01)
+            this.WorkHeadsetBehind(L, mic)
+        this.DrawMaodie(L, light)
         this.Back(L, cat)
 
-        ; 笔记本键盘、前沿及显示屏。击键时只点亮当前爪子下方的按键。
-        Gdip.FillRoundRect(L, ink, 11,54,50,10,3)
-        Gdip.FillRoundRect(L, 0xFF9AB5CF, 13,56,46,6,2)
-        this.Shape(L, 0xFFE3F4FF, 1.7, 12,57, [18,50], [52,50], [54,57])
-        for x in [18,23,28,33,38,43]
-            Gdip.DrawLine(L, 0xFF52738F, 1.6, x,55,x+2,52)
-        for side in [1,-1] {
-            lift := typing*Max(0,side*Sin(beat))
-            x := 25+side*7
-            y := 52-8*lift+55*(1-pop)
-            this.Shape(L, cream, 1.8, x-6,y-1, [x-5,y-10,x+6,y-10,x+6,y-2]
-                      , [x+6,y+3,x-6,y+4,x-6,y-1])
-            Gdip.DrawLine(L, 0xFFC78C5A, 1.1, x,y-1,x,y+1)
-            if (typing > 0.3 && lift < 0.1)
-                Gdip.DrawLine(L, 0xFF18C7CC, 2, x-2,55,x+2,55)
-        }
-        if light > 0 {
-            ; 屏幕发光的一面朝向猫，机盖保留暗色。
-            this.Shape(L, {x1: 4, y1: 30, x2: 40, y2: 42, start: 0x006BEBFF
-                        , finish: Gdip.Argb("74EDFF", Round(185*light))}, 0
-                     , 42,32, [21,13], [7,24], [10,54], [36,56])
-            Gdip.DrawLine(L, Gdip.Argb("78FAFF", Round(255*light)), 4.4, 41,33,35,54)
-        }
-        this.Shape(L, 0xFF47688D, 2, 35,57, [41,33], [42,31,43,31,45,31], [60,31]
-                  , [63,31,64,32,63,35], [58,57])
-        this.Shape(L, 0xFF81A6C9, 0, 42,35, [61,33], [60,39], [38,53])
-        ; 闭麦只由耳机表示，笔记本背板始终保留爪印。
-        this.Dot(L, this.white, 49,46,2.9)
-        for i, dx in [-3,0,3]
-            this.Dot(L, this.white, 50+dx, i=2 ? 40.5 : 42, 1.3)
-        if (t>0.74 && t<0.99)
-            this.Star(L, 54,21, 5*Sin((t-0.74)*4*this.pi))
-        this.Desk(L, states)
+        ; 层级 3: 桌面道具 — 瑞幸冰美式 + 银色 MacBook (红点关机/黄点重启!) + 键盘小手机
+        coffeePose := this.CoffeePose(awake)
+        phoneTr    := this.PropTravel(42.0, 66.0, 35.5, 50.5, sms)
+        if (awake.visible > 0.01)
+            this.WorkLuckinCoffee(L, awake, coffeePose)
+        this.WorkLaptopAndPhone(L, light, alarm, sms, phoneTr)
+
+        ; 层级 4: 统一使用手背电脑手 🤚 — 左手刚性带出瑞幸/头顶戴耳机，右手掏手机!
+        this.WorkTwoEmojiHands(L, pop, effTyping, beat, pausePaws, leftTask, rightTask, states, coffeePose, phoneTr, catPivotX, catPivotY)
+
         this.Back(L, scene)
     }
 
-    ; 状态图形共用局部坐标。桌面物件以下沿为支点，独立图标从中心弹出。
+    static WorkWhiteOfficeDesk(L) {
+        ; 白色工作桌面随小尺寸耄耋微收紧凑 (-22..66)
+        if (wd := this.Sprite("wood_desk"))
+            Gdip.DrawImage(L, wd, -22.0, 39.0, 88.0, 34.5)
+    }
+
+    static DrawMaodie(L, light) {
+        bmpNorm := this.Sprite("maodie_normal")
+        w := 37.0, h := 37.0
+        x := -w * 0.50, y := -h * 0.56
+        if bmpNorm
+            Gdip.DrawImage(L, bmpNorm, x, y, w, h)
+        if (light > 0.01) {
+            Gdip.FillRadialEllipse(L, x + w * 0.25, y + h * 0.08, w * 0.72, h * 0.70
+                , Gdip.Argb("7CEEFF", Round(95 * light)), 0x007CEEFF, 0.78, 0.55)
+        }
+    }
+
+    ; 瑞幸咖啡随左手从桌下兜里抓起 -> 高弧线拎出 -> 放到白桌 (-1.5, 49.0)
+    static CoffeePose(awake) {
+        v := awake.visible
+        isInt := awake.HasOwnProp("interrupted") && awake.interrupted
+        if (!awake.active && !isInt) {
+            return { x: -1.5, y: 49.0, rot: 0.0, scale: v, alpha: v
+                   , gripX: 4.0, gripY: 50.8, p: 1.0 }
+        }
+        if (!awake.fromToggle && !isInt) {
+            return { x: -1.5, y: 49.0, rot: 0.0, scale: v, alpha: v
+                   , gripX: 4.0, gripY: 50.8, p: 1.0 }
+        }
+        u := awake.t
+        if (u <= 0.21) {
+            return { x: 13.0, y: 63.0, rot: -26.0, scale: 0.0, alpha: 0.0
+                   , gripX: 15.0, gripY: 62.0, p: 0.0 }
+        }
+        s := this.Clamp((u - 0.22) / 0.36)
+        e := this.Smooth(s)
+        eb := this.EaseOutBack(s)
+        x := 13.0 + (-1.5 - 13.0) * e
+        y := 63.0 + (49.0 - 63.0) * e - 16.5 * Sin(e * this.pi)
+        rot := -26.0 * (1 - eb)
+        scale := (0.35 + 0.65 * this.Smooth(s / 0.32)) * (isInt ? 1.0 : v)
+        alpha := this.Smooth((u - 0.21) / 0.07) * v
+        rad := rot * this.pi / 180.0
+        lx := 5.8 * scale, ly := 1.8 * scale
+        gripX := x + lx * Cos(rad) - ly * Sin(rad)
+        gripY := y + lx * Sin(rad) + ly * Cos(rad)
+        return { x: x, y: y, rot: rot, scale: scale, alpha: alpha
+               , gripX: gripX, gripY: gripY, p: eb }
+    }
+
+    ; 耳机等比缩小贴合小号耄耋，绕到头顶正上方 (0, -28) 再垂直稳稳戴下 (0, -8.5)!
+    static HeadsetPose(mic) {
+        v := mic.visible
+        isInt := mic.HasOwnProp("interrupted") && mic.interrupted
+        if (!mic.active && !isInt) {
+            lift := this.Smooth(mic.offT) * 12.0
+            return { x: 0.0, y: -8.5 - lift, rot: 0.0, scale: 1.0, alpha: v
+                   , gripX: -15.2, gripY: -2.7 - lift, p: 1.0 }
+        }
+        if (!mic.fromToggle && !isInt) {
+            return { x: 0.0, y: -8.5, rot: 0.0, scale: v, alpha: v
+                   , gripX: -15.2 * v, gripY: -8.5 + 5.8 * v, p: 1.0 }
+        }
+        u := mic.t
+        if (u <= 0.21) {
+            return { x: -13.0, y: 20.0, rot: -110.0, scale: 0.0, alpha: 0.0
+                   , gripX: -13.0, gripY: 20.0, p: 0.0 }
+        }
+        s := this.Clamp((u - 0.22) / 0.42)
+        if (s < 0.65) {
+            p := this.Smooth(s / 0.65)
+            x := -13.0 + 13.0 * p - 13.5 * Sin(p * this.pi)
+            y := 20.0 + (-28.0 - 20.0) * p - 5.0 * Sin(p * this.pi)
+            rot := -110.0 * (1 - p)
+        } else {
+            p := this.EaseOutBack((s - 0.65) / 0.35)
+            x := 0.0
+            y := -28.0 + (-8.5 - (-28.0)) * p
+            rot := 0.0
+        }
+        scale := (0.35 + 0.65 * this.Smooth(s / 0.32)) * (isInt ? 1.0 : v)
+        alpha := this.Smooth((u - 0.21) / 0.07) * v
+        rad := rot * this.pi / 180.0
+        lx := -15.2 * scale, ly := 5.8 * scale
+        gripX := x + lx * Cos(rad) - ly * Sin(rad)
+        gripY := y + lx * Sin(rad) + ly * Cos(rad)
+        return { x: x, y: y, rot: rot, scale: scale, alpha: alpha
+               , gripX: gripX, gripY: gripY, p: s }
+    }
+
+    static WorkHeadsetBehind(L, mic) {
+        bmp := this.Sprite("headset")
+        if !bmp
+            return
+        hp := this.HeadsetPose(mic)
+        if (hp.alpha <= 0.01)
+            return
+        g := this.Place(L, hp.x, hp.y, hp.rot, hp.scale)
+        w := 39.5, h := 34.5
+        Gdip.DrawImageAlpha(L, bmp, -w * 0.5, -h * 0.5, w, h, hp.alpha)
+        this.Back(L, g)
+    }
+
+    static WorkLuckinCoffee(L, awake, cp) {
+        if (cp.alpha <= 0.01)
+            return
+        shA := Round(80 * cp.alpha * this.Clamp(1 - Max(0, 49.0 - cp.y) / 22.0))
+        if (shA > 4)
+            this.Shadow(L, cp.x, 59.5, 8.0 * cp.scale, 2.2 * cp.scale, shA)
+        if (cBmp := this.Sprite("coffee")) {
+            DllCall("gdiplus\GdipGetImageDimension", "Ptr", cBmp, "Float*", &bw := 0, "Float*", &bh := 0)
+            ch := 21.5 * cp.scale
+            cw := (bh > 0) ? ch * (bw / bh) : 15.2 * cp.scale
+            cg := this.Place(L, cp.x, cp.y, cp.rot)
+            Gdip.DrawImageAlpha(L, cBmp, -cw * 0.5, -ch * 0.5, cw, ch, cp.alpha)
+            this.Back(L, cg)
+        }
+    }
+
+    static WorkLaptopAndPhone(L, light, alarm, sms, phoneTr) {
+        this.Shadow(L, 39, 60.5, 22, 3.4, 82)
+
+        if (light > 0.01) {
+            this.ShapeStyled(L, {x1: 9, y1: 27, x2: 42, y2: 40, start: 0x006CEBFF
+                               , finish: Gdip.Argb("7CEFFF", Round(115 * light)), soft: true}, 0, 0
+                , 43, 30, [20, 14], [9, 25], [13, 51], [37, 53])
+        }
+
+        if (lapBmp := this.Sprite("laptop")) {
+            lw := 43.0, lh := 34.0
+            Gdip.DrawImage(L, lapBmp, 19.5, 27.5, lw, lh)
+        }
+
+        ; Work 定时关机/重启: 严格落在 MacBook 屏幕右下黑边框内的小巧指示灯 (红点=关机 -s, 黄点=重启 -r!)
+        if (alarm.visible > 0.01) {
+            v := alarm.visible
+            pulse := 0.80 + 0.20 * Sin(alarm.t * 8 * this.pi)
+            isReboot := (alarm.HasOwnProp("action") && alarm.action = "-r")
+            dotHex  := isReboot ? "FFCC00" : "FF3B30"
+            coreHex := isReboot ? "FFF9CC" : "FFD6D4"
+            rx := 54.8, ry := 45.9
+            Gdip.FillRadialEllipse(L, rx - 2.6, ry - 2.6, 5.2, 5.2
+                , Gdip.Argb(dotHex, Round(135 * v * pulse)), Gdip.Argb(dotHex, 0))
+            this.Dot(L, Gdip.Argb(dotHex, Round(250 * v)), rx, ry, 1.05 * v * (1 + 0.18 * alarm.pop))
+            this.Dot(L, Gdip.Argb(coreHex, Round(225 * v)), rx - 0.3, ry - 0.3, 0.38 * v)
+        }
+
+        ; Work 短信: 等右手伸到底部后再把小手机掏出来放到电脑键盘上
+        if (sms.visible > 0.01 && phoneTr.alpha > 0.01) {
+            ring := sms.fromToggle ? this.Pulse(sms.t, 0.56, 0.96, 0.10) : 0
+            vibX := Sin(sms.t * 58) * 1.0 * ring
+            this.Shadow(L, phoneTr.x, phoneTr.y + 6.5, 4.6 * phoneTr.scale, 1.4 * phoneTr.scale, Round(75 * phoneTr.alpha * phoneTr.p))
+            g := this.Place(L, phoneTr.x + vibX, phoneTr.y, -14.0 + vibX * 3.5, phoneTr.scale)
+            if (pBmp := this.Sprite("phone")) {
+                pw := 7.6, ph := 14.6
+                Gdip.DrawImageAlpha(L, pBmp, -pw * 0.5, -ph * 0.5, pw, ph, phoneTr.alpha)
+            }
+            if (ring > 0.02)
+                this.VibWaves(L, 0, 0, 5.5, ring, "7DD3FC")
+            this.Back(L, g)
+        }
+    }
+
+    static WorkTwoEmojiHands(L, pop, typing, beat, pausePaws, leftTask, rightTask, states, coffeeTr, phoneTr, catX, catY) {
+        homeLX := 23.5, homeLY := 51.5 + 44 * (1 - pop)
+        homeRX := 36.5, homeRY := 51.5 + 44 * (1 - pop)
+        shLX := catX - 5.8, shLY := catY + 9.5
+        shRX := catX + 5.8, shRY := catY + 9.5
+
+        if (rightTask = "") {
+            liftR := typing * Max(0, Sin(beat)) * 1.2 + 0.32 * pausePaws
+            ry := homeRY - 6.4 * liftR
+            angR := this.WristAngleTo(homeRX, ry, shRX, shRY)
+            this.Shadow(L, homeRX, 55.0, 3.6, 1.1, Round(52 * (1 - Min(1, liftR))))
+            this.DrawMorphHand(L, homeRX, ry, angR, -1, 0.0, 9.8, 1.0)
+        } else {
+            fr := states["sms"]
+            u  := fr.t
+            grabX := 42.0, grabY := 65.0
+            curX  := phoneTr.x + 3.2, curY := phoneTr.y + 3.2
+            destX := 38.5, destY := 53.5
+            if (u < 0.22) {
+                p := this.Smooth(u / 0.22)
+                hx := homeRX + (grabX - homeRX) * p
+                hy := homeRY + (grabY - homeRY) * p
+            } else if (u < 0.56) {
+                hx := curX, hy := curY
+            } else if (u < 0.66) {
+                p := this.Smooth((u - 0.56) / 0.10)
+                hx := destX + 1.8 * p, hy := destY - 1.8 * p
+            } else {
+                p := this.Smooth((u - 0.66) / 0.30)
+                hx := (destX + 1.8) + (homeRX - (destX + 1.8)) * p
+                hy := (destY - 1.8) + (homeRY - (destY - 1.8)) * p - Sin(p * this.pi) * 4.5
+            }
+            angR := this.WristAngleTo(hx, hy, shRX, shRY)
+            this.DrawMorphHand(L, hx, hy, angR, -1, 0.0, 9.8, 1.0)
+        }
+
+        if (leftTask = "") {
+            liftL := typing * Max(0, -Sin(beat)) * 1.2 + 0.32 * pausePaws
+            ly := homeLY - 6.4 * liftL
+            angL := this.WristAngleTo(homeLX, ly, shLX, shLY)
+            this.Shadow(L, homeLX, 55.0, 3.6, 1.1, Round(52 * (1 - Min(1, liftL))))
+            this.DrawMorphHand(L, homeLX, ly, angL, 1, 0.0, 9.8, 1.0)
+            return
+        }
+
+        fr := states[leftTask]
+        u  := fr.t
+        if (leftTask = "awake") {
+            grabX := 15.0, grabY := 62.0
+            curX  := coffeeTr.gripX, curY := coffeeTr.gripY
+            destX := 4.0, destY := 50.8
+            carryEnd := 0.58
+        } else {
+            hp := this.HeadsetPose(fr)
+            grabX := catX - 13.0, grabY := catY + 20.0
+            curX  := catX + hp.gripX
+            curY  := catY + hp.gripY
+            destX := catX - 15.2, destY := catY - 2.7
+            carryEnd := 0.64
+        }
+
+        if (u < 0.22) {
+            p := this.Smooth(u / 0.22)
+            hx := homeLX + (grabX - homeLX) * p
+            hy := homeLY + (grabY - homeLY) * p - Sin(p * this.pi) * 3.5
+        } else if (u < carryEnd) {
+            hx := curX, hy := curY
+        } else if (u < carryEnd + 0.08) {
+            p := this.Smooth((u - carryEnd) / 0.08)
+            hx := destX - 2.2 * p, hy := destY - 1.8 * p
+        } else {
+            p := this.Smooth((u - (carryEnd + 0.08)) / (0.96 - (carryEnd + 0.08)))
+            hx := (destX - 2.2) + (homeLX - (destX - 2.2)) * p
+            hy := (destY - 1.8) + (homeLY - (destY - 1.8)) * p - Sin(p * this.pi) * 5.0
+        }
+        angL := this.WristAngleTo(hx, hy, shLX, shLY)
+        this.DrawMorphHand(L, hx, hy, angL, 1, 0.0, 9.8, 1.0)
+    }
+
+    ; ==========================================================================
+    ; 通用状态道具 (仅自定义主图标降级列用)
+    ; ==========================================================================
     static DrawStatus(L, name, frame, x, y, scale, base := 0) {
         if frame.visible < 0.01
             return
-        s := scale*frame.visible*(1+0.16*frame.pop)
-        origin := this.Place(L, x,y-base*s, 0,s)
+        s := scale * frame.visible * (1 + 0.16 * frame.pop)
+        origin := this.Place(L, x, y - base * s, 0, s)
         if frame.bmp
-            Gdip.DrawImage(L, frame.bmp, -12,-12,24,24)
+            Gdip.DrawImage(L, frame.bmp, -12, -12, 24, 24)
         else {
             switch name {
-                case "awake":    this.Coffee(L, frame.color, frame.t)
-                case "sms":      this.Bubble(L, frame.color, frame.t, base > 0)
-                case "mic":      this.Microphone(L, frame.color, frame.t)
-                case "shutdown": this.Alarm(L, frame.color, frame.t)
+                case "awake":
+                    if (b := this.Sprite("coffee"))
+                        Gdip.DrawImage(L, b, -9, -12, 18, 24)
+                case "sms":
+                    if (b := this.Sprite("phone"))
+                        Gdip.DrawImage(L, b, -6.5, -12, 13, 24)
+                case "mic":
+                    if (b := this.Sprite("headset"))
+                        Gdip.DrawImage(L, b, -11, -12, 22, 24)
+                case "shutdown":
+                    if (b := this.Sprite("coconut_emoji"))
+                        Gdip.DrawImage(L, b, -9, -9, 18, 18)
             }
         }
         this.Back(L, origin)
     }
 
-    static Coffee(L, color, t) {
-        ; 陶瓷杯、咖啡液面、心形杯花和上升的蒸汽。
-        Gdip.DrawEllipse(L, this.ink, 4.4, -13,0,8,8)
-        Gdip.DrawEllipse(L, color, 1.7, -13,0,8,8)
-        this.Shape(L,color,1.8, -9,-2, [11,-2], [11,7,9,11,4,11], [-3,11], [-8,11,-9,6,-9,-2])
-        Gdip.FillEllipse(L, 0xFF784430, -9,-4,20,5)
-        Gdip.DrawEllipse(L, this.ink, 1.5, -9,-4,20,5)
-        Gdip.DrawLine(L, 0xFFFFF2C2, 1.2, -4,-2,2,-2.4)
-        this.Shape(L, 0xFFB84B34, 0, 1,8, [-6,3,-1,1,1,4], [3,1,8,3,1,8])
-        Gdip.DrawLine(L, this.ink, 3.1, -10,11,12,11)
-        Gdip.DrawLine(L, this.white, 1.3, -9,11,11,11)
-        for i, x in [-4,1,6] {
-            wave := Sin(15*t-i)*(1-t)
-            steam := this.Place(L, x,-5.5, wave*13, 1, (i=2 ? 1 : 0.76)*(1+0.28*wave))
-            this.Shape(L, 0xFFD9FBFF, 0.85, 0,0, [-5,-3,2,-5,-1,-9]
-                      , [5,-5,-1,-4,0,0])
-            this.Back(L, steam)
-        }
-    }
-
-    static Bubble(L, color, t, centered) {
-        bob := 1.8*Sin(17*t)*(1-t)
-        bubble := this.Place(L, 0,-bob)
-        offset := centered ? 0 : 3
-        this.Shape(L, color, 1.7, -7,-10, [7,-10], [15,-10,15,7,7,7]
-                  , [offset+3,7], [centered ? 0 : 7, centered ? 12+bob : 12], [offset-3,7]
-                  , [-7,7], [-15,7,-15,-10,-7,-10])
-        Gdip.DrawLine(L, 0xB5EEFFFF, 1.3, -7,-7,1,-7)
-        for i, x in [-5.5,0,5.5]
-            this.Dot(L, this.ink, x,-1.2-3*Max(0,Sin(t*17-i))*(1-t), 1.65)
-        this.Back(L, bubble)
-    }
-
-    static Microphone(L, color, t) {
-        ink := this.ink
-        Gdip.FillRoundRect(L, this.white, -4.5,-12,9,16,4.5)
-        Gdip.DrawRoundRect(L, ink, 1.7, -4.5,-12,9,16,4.5)
-        for stroke in [4.2,1.5] {
-            c := stroke > 2 ? ink : this.white
-            Gdip.DrawLine(L, c, stroke, 0,7,0,11)
-            Gdip.DrawLine(L, c, stroke, -4,11,4,11)
-        }
-        this.Shape(L, this.white, 1.5, -10,-3, [-10,12,10,12,10,-3], [7,-3], [7,8,-7,8,-7,-3])
-        end := -10+20*this.Smooth(t*2.5)
-        Gdip.DrawLine(L, ink, 6, -10,-10,end,end)
-        Gdip.DrawLine(L, color, 3.4, -10,-10,end,end)
-    }
-
-    static Alarm(L, color, t) {
-        clockFace := this.Place(L, 0,0, 16*Sin(t*40)*(1-t))
-        for x in [-7,7] {
-            this.Dot(L, color, x,-7.5,4.7,1.7)
-            Gdip.DrawLine(L, this.ink, 3, x*0.7,7,x,11)
-        }
-        this.Dot(L, color, 0,1,10.3,1.8)
-        this.Dot(L, this.white, 0,1,7.8)
-        angle := 2*this.pi*this.Smooth(t*1.7)
-        Gdip.DrawLine(L, this.ink, 1.8, 0,1,5.4*Sin(angle),1-5.4*Cos(angle))
-        Gdip.DrawLine(L, this.ink, 2, 0,1,4,3)
-        this.Back(L, clockFace)
-    }
-
-    static Headphones(L, mic) {
-        ; 两侧耳罩跟随头部晃动，麦杆朝嘴边放下。
-        band := this.Place(L, 0,-26*(1-mic.visible),0, mic.visible)
-        this.Shape(L, mic.color, 1.7, -21,-2, [-24,-29,24,-29,21,-2]
-                 , [18,-2], [20,-24,-20,-24,-18,-2])
-        for x in [-20,20] {
-            Gdip.FillRoundRect(L, mic.color, x-4,-8,8,14,3.7)
-            Gdip.DrawRoundRect(L, this.ink, 1.8, x-4,-8,8,14,3.7)
-            Gdip.DrawLine(L, 0xFFFFD0BB, 1.3, x-1,-5,x-1,-1)
-        }
-        arm := this.Place(L, -20,1, -50*(1-this.Smooth(mic.t*2)))
-        this.Shape(L, this.ink, 0, -1,0, [-2,7,4,9,11,8], [11,6], [5,7,1,5,1,0])
-        Gdip.FillRoundRect(L, this.ink, 8,4.5,6,4.5,2)
-        this.Back(L, arm)
-        this.Back(L, band)
-    }
-
-    static Desk(L, states) {
-        coffee := states["awake"], alarm := states["shutdown"]
-        ; 木桌向左延长，物件收起后不留下空位。
-        left := -8 - 34*coffee.visible - 31*alarm.visible
-        Gdip.FillRoundRect(L, 0xFFD88D59, left,63,69-left,11,3)
-        Gdip.DrawRoundRect(L, this.ink, 1.8, left,63,69-left,11,3)
-        Gdip.DrawLine(L, 0xFFFFD993, 2, left+3,65,64,65)
-        Gdip.DrawLine(L, 0xFFAA6144, 1.3, left+8,68,left+19,68)
-        Gdip.DrawLine(L, 0xFFAA6144, 1.3, 27,68,50,68)
-        this.DrawStatus(L,"awake",coffee,-8-15*coffee.visible,63,1.1,12)
-        this.DrawStatus(L,"shutdown",alarm,-8-14*alarm.visible-34*coffee.visible,63,1.1,12)
+    static EmptyStates() {
+        m := Map()
+        for name in ["mic", "awake", "shutdown", "sms"]
+            m[name] := { active: false, visible: 0, t: 1, offT: 1, pop: 0, fromToggle: false
+                       , interrupted: false, action: "", color: 0xFFFFFFFF, bmp: 0 }
+        return m
     }
 }
