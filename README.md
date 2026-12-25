@@ -45,10 +45,10 @@ ExitApp
 
 ## 可选的 RapidOCR 便携包（Windows x64）
 
-- 把 `RapidOCR-win-x64.zip` 解压到 `ye.ahk` 所在目录，或复制整个 `tools/ocr/` 文件夹。确认存在 `tools/ocr/runtime/pythonw.exe` 及 `tools/ocr/worker.py`。目标电脑无需安装 Python。
-- 大写键 + O 框选，或在贴图上按 O。复制提示会标出实际引擎。首次使用启动后台进程，连续识别复用模型，空闲 5 分钟或退出 ye 后释放。
-- 使用内置 PP-OCRv6 small 模型和 ONNX Runtime CPU。截图通过本机共享内存传递，无需联网。未安装、进程失败、超时、图片超过共享区容量或无结果时，使用 Windows OCR（需系统具备可用的 OCR 语言包）。进程故障后 30 秒内直接回退。
-- Git 不包含运行环境和压缩包。需要重新打包时，在联网的 Windows x64 构建机上运行 `py -3.12 tools/ocr/build.py`，生成项目根目录下的 ZIP。已有完整运行环境可加 `--pack-only` 离线打包。
+- 使用轻量 C++ 版 `RapidOCR-json`（[hiroi-sora/RapidOCR-json](https://github.com/hiroi-sora/RapidOCR-json)）：将 `RapidOCR-json.exe` 及简体中文 PP-OCRv4 模型（`ch_PP-OCRv4_det_infer.onnx`、`rec_ch_PP-OCRv4_infer.onnx`、`ch_ppocr_mobile_v2.0_cls_infer.onnx`、`dict_chinese.txt`）放至 `tools/ocr/cpp/`（约 31.5 MB，零环境依赖）。换电脑直接复制 `tools/ocr/cpp/` 文件夹即可。
+- 大写键 + O 开始框选时即在后台预热进程，或在贴图上按 O 识别。复制提示会标出实际引擎。连续识别复用已加载模型，空闲 5 分钟或退出 ye 后自动释放内存。
+- 通过内存 PNG Base64 匿名管道通信（零磁盘临时文件，完全离线）。未安装、进程失败、超时或无结果时自动回退 Windows OCR（需系统具备可用的 OCR 语言包），进程故障后 30 秒内直接回退。
+- Git 不包含 `tools/ocr/cpp/` 二进制文件与模型。
 
 ## 命令面板和模式
 
@@ -102,10 +102,9 @@ static Modules := Map(
 | `Ctrl+Alt+F11` | 切换 Life / Work 模式 |
 | `Win+2` / `Win+3` | 按当前模式切换程序 |
 | `Ctrl+Alt+F9` | 手动抓取短信验证码 |
-| `Ctrl+Shift+F9` | 开 / 关短信监听 |
 | `Alt+Shift+R` | 正则生成器 |
 | `Alt+Shift+P` | 端口占用查询（查进程/命令行 + 一键强杀） |
-| `Ctrl+Shift+N` | 新建 Hugo 博文 |
+| `Alt+Shift+N` | 新建 Hugo 博文 |
 | `Alt+滚轮` | 横向滚动（跨 Barrier 也正常） |
 
 > `Alt+滚轮` 必须写成 `!` 前缀 + `Send("{Blind}...")`，两者缺一不可，
@@ -139,6 +138,9 @@ static Modules := Map(
 | `a` | 切换防休眠（保持亮屏） |
 | `x` | 双击强杀当前窗口进程（支持卡死未响应窗口） |
 | `F4` | 定时关机 / 重启弹窗（倒计时 `y/m/w/d/h/min/s` 或指定时间 `yy/mm/dd hh:mm:ss`） |
+| `F7` | 修复剪贴板代码块（剥离外层表格 / 引用包装并粘贴） |
+| `F8` | 重置 AX211 网卡 |
+| `F9` | 开 / 关短信验证码监听 |
 | `Alt+O` | 直接打开布局管理 |
 | `Alt+Space` | 个人命令面板（模糊搜命令 / 按名称或功能键切换布局 / `=` 算式 / `ts` 时间戳 / `b64` & `url`） |
 

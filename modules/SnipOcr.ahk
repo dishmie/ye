@@ -36,7 +36,8 @@ class SnipOcr {
         Gdip.Startup()
         this.hCrossCursor := DllCall("user32\LoadCursorW", "Ptr", 0, "Ptr", 32515, "Ptr") ; IDC_CROSS
         this.BindMessages()
-        OnExit((*) => SnipOcr.CleanupAll())
+        ; AddRemove = -1: 确保在 Gdip.Shutdown() 之前释放贴图与画布
+        OnExit((*) => SnipOcr.CleanupAll(), -1)
 
         Features.Bind("SnipOcr.Pin", "F1", (*) => this.BeginSelect("pin"), (*) => Nav.capsDown)
         Features.Bind("SnipOcr.Ocr", "o", (*) => this.BeginSelect("ocr"), (*) => Nav.capsDown && !Nav.HasAltChord())
@@ -116,6 +117,8 @@ class SnipOcr {
 
         g.Show("x" this.vx " y" this.vy " w" this.vw " h" this.vh)
         this.RenderSelect()
+        if (mode = "ocr")
+            RapidOcr.Prewarm()
     }
 
     static CancelSelect() {

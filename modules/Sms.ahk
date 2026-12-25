@@ -5,7 +5,7 @@
 ;
 ; 热键:
 ;   Ctrl+Alt+F9    手动抓一次
-;   Ctrl+Shift+F9  开/关自动监听
+;   大写键(F13)+F9  开/关自动监听
 ; ==============================================================================
 
 class Sms {
@@ -17,7 +17,7 @@ class Sms {
     static Start() {
         this.timer := () => Sms.Fetch(false)
         Features.Bind("Sms.Fetch", "^!F9", (*) => this.Fetch(true))
-        Features.Bind("Sms.Listen", "^+F9", (*) => this.Toggle())
+        Features.Bind("Sms.Listen", "F9", (*) => this.Toggle(), (*) => Nav.capsDown)
     }
 
     static Toggle() {

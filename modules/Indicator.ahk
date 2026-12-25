@@ -8,7 +8,7 @@
 ;       mic       🔇  麦克风已静音 (同步 Caps+q 与笔记本硬件 F4)
 ;       awake     ☕  防休眠已开启 (Caps+a)
 ;       shutdown  ⏰  定时关机倒计时进行中 (Caps+F4)
-;       sms       💬  短信验证码监听中 (Ctrl+Shift+F9)
+;       sms       💬  短信验证码监听中 (Caps+F9)
 ;     每个徽章均可在 config.ahk 的 Config.Indicator.badges[name].icon 中
 ;     配置任意本地 .ico / .png 图标, 留空或文件不存在时自动显示内置矢量图标。
 ;   - 支持整块隐藏/显示，以及输入/滑块/鼠标直接拖动贴着右下角整体缩放，自动持久化。
@@ -67,7 +67,8 @@ class Indicator {
 
         this.LoadIcons()
         IndicatorArt.LoadSprites()
-        OnExit((*) => (Indicator.CloseResizePanel(), Indicator.DisposeIcons(), IndicatorArt.DisposeSprites()))
+        ; AddRemove = -1: 确保在 Gdip.Shutdown() 之前释放位图，避免退出/重载时 GDI+ 已关闭触发 0xC0000005
+        OnExit((*) => (Indicator.CloseResizePanel(), Indicator.DisposeIcons(), IndicatorArt.DisposeSprites()), -1)
 
         this.UpdateDockPos(dim.w, dim.h)
 

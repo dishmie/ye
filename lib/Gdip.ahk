@@ -206,13 +206,15 @@ class Gdip {
     }
 
     static DisposeImage(pBmp) {
-        if pBmp
+        if (pBmp && this.token)
             DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
     }
 
     static FreeLayered(L) {
-        DllCall("gdiplus\GdipDeleteGraphics", "Ptr", L.g)
-        DllCall("gdiplus\GdipDisposeImage",   "Ptr", L.pBmp)
+        if this.token {
+            DllCall("gdiplus\GdipDeleteGraphics", "Ptr", L.g)
+            DllCall("gdiplus\GdipDisposeImage",   "Ptr", L.pBmp)
+        }
         DllCall("SelectObject", "Ptr", L.hdc, "Ptr", L.obm)
         DllCall("DeleteObject", "Ptr", L.hbm)
         DllCall("DeleteDC",     "Ptr", L.hdc)

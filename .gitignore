@@ -14,8 +14,5 @@ desktop.ini
 layouts.ini
 features.ini
 
-# RapidOCR 便携组件和本地构建文件
-/tools/ocr/runtime/
-/tools/ocr-build/
-/tools/ocr/__pycache__/
-/RapidOCR-win-x64.zip
+# RapidOCR 便携组件
+/tools/ocr/cpp/

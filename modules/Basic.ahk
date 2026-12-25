@@ -7,9 +7,9 @@
 ;   Alt+;  Alt+'    点击固定坐标
 ;   Alt+u           Win+X 菜单
 ;   Alt+4           关闭窗口 (Alt+F4)
-;   Ctrl+Shift+N    新建 Hugo 博文
-;   Ctrl+Shift+F8   重置网卡
-;   Ctrl+Alt+F7     修复剪贴板里的嵌套代码块
+;   Alt+Shift+N     新建 Hugo 博文
+;   大写键(F13)+F8  重置网卡
+;   大写键(F13)+F7  修复剪贴板里的嵌套代码块
 ; ==============================================================================
 
 class Basic {
@@ -37,9 +37,9 @@ class Basic {
         Features.Bind("Basic.Close", "!4", (*) => Send("!{F4}"))
 
         ; --- 业务 ---
-        Features.Bind("Basic.Hugo", "^+n", (*) => this.NewHugoPost())
-        Features.Bind("Basic.Wifi", "^+F8", (*) => this.FixWifi())
-        Features.Bind("Basic.Code", "^!F7", (*) => this.FixCodeBlock())
+        Features.Bind("Basic.Hugo", "!+n", (*) => this.NewHugoPost())
+        Features.Bind("Basic.Wifi", "F8", (*) => this.FixWifi(), (*) => Nav.capsDown)
+        Features.Bind("Basic.Code", "F7", (*) => this.FixCodeBlock(), (*) => Nav.capsDown)
     }
 
     ; --------------------------------------------------------------------------

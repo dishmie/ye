@@ -128,6 +128,17 @@ class Nav {
             Features.Bind("Nav.Alpha", prefix "WheelDown", (*) => this.AdjustAlpha(-Config.Nav.alphaStep), chord)
             Features.Bind("Nav.ResetAlpha", prefix "MButton", (*) => this.ResetAlpha(), chord)
         }
+
+        this.RestoreState()
+    }
+
+    static RestoreState() {
+        if Features.Enabled("Nav.Awake") && IniRead(Features.path, "Nav", "Awake", "0") = "1"
+            this.SetAwake(true, false)
+        ; 无物理麦克风时恢复预览态（有麦克风时由 Indicator.SyncMic 同步真实硬件状态）
+        if Features.Enabled("Nav.Mic") && this.GetMicMuted() = -1
+            && IniRead(Features.path, "Nav", "MicPreview", "0") = "1"
+            Indicator.SetStatus("mic", true)
     }
 
     static PressF13() {
@@ -391,12 +402,7 @@ class Nav {
 
             epvConsole := this.GetCaptureEndpointVolume(mmEnum, 0, guid)
             if !epvConsole {
-                ; 本机无物理麦克风时回退为指示灯预览切换，方便测试耳机动画
-                next := !Indicator.Status.Get("mic", false)
-                Indicator.SetStatus("mic", next)
-                ShowTip(next ? Indicator.BadgeEmoji("mic") " 无麦克风设备 (预览: 闭麦耳机开启)"
-                             : "无麦克风设备 (预览: 闭麦耳机关闭)"
-                      , 1600, next ? Indicator.BadgeColor("mic") : "94A3B8")
+                this.ToggleMicPreview()
                 return
             }
 
@@ -417,15 +423,21 @@ class Nav {
         } catch as e {
             ; 0x80070490 (ERROR_NOT_FOUND) 表示系统无录音端点，自动回退预览模式
             if InStr(e.Message, "0x80070490") || InStr(e.Message, "找不到元素") {
-                next := !Indicator.Status.Get("mic", false)
-                Indicator.SetStatus("mic", next)
-                ShowTip(next ? Indicator.BadgeEmoji("mic") " 无麦克风设备 (预览: 闭麦耳机开启)"
-                             : "无麦克风设备 (预览: 闭麦耳机关闭)"
-                      , 1600, next ? Indicator.BadgeColor("mic") : "94A3B8")
+                this.ToggleMicPreview()
                 return
             }
             ShowTip("麦克风静音切换失败: " e.Message, 2000)
         }
+    }
+
+    ; 本机无物理麦克风时回退为指示灯预览切换，并写入 features.ini 供重载恢复
+    static ToggleMicPreview() {
+        next := !Indicator.Status.Get("mic", false)
+        try IniWrite(next ? "1" : "0", Features.path, "Nav", "MicPreview")
+        Indicator.SetStatus("mic", next)
+        ShowTip(next ? Indicator.BadgeEmoji("mic") " 无麦克风设备 (预览: 闭麦耳机开启)"
+                     : "无麦克风设备 (预览: 闭麦耳机关闭)"
+              , 1600, next ? Indicator.BadgeColor("mic") : "94A3B8")
     }
 
     ; 读取默认麦克风静音态: 1=静音, 0=未静音, -1=无设备/失败 (供 Indicator 定期同步硬件 F4)
@@ -462,18 +474,26 @@ class Nav {
 
     ; 防休眠开关 (保持系统唤醒 + 屏幕常亮)
     static ToggleAwake() {
+        this.SetAwake(!this.awake, true)
+    }
+
+    static SetAwake(enable, notify := true) {
         ; ES_CONTINUOUS=0x80000000, ES_SYSTEM_REQUIRED=0x1, ES_DISPLAY_REQUIRED=0x2
-        this.awake := !this.awake
-        flags := this.awake ? 0x80000003 : 0x80000000
+        enable := !!enable
+        flags := enable ? 0x80000003 : 0x80000000
         res := DllCall("kernel32\SetThreadExecutionState", "UInt", flags, "UInt")
         if !res {
-            this.awake := !this.awake
-            ShowTip("防休眠切换失败", 1500)
+            if notify
+                ShowTip("防休眠切换失败", 1500)
             return
         }
-        Indicator.SetStatus("awake", this.awake)
-        ShowTip(this.awake ? Indicator.BadgeEmoji("awake") " 防休眠: 已开启 (保持亮屏)" : "防休眠: 已关闭"
-              , 1800, this.awake ? Indicator.BadgeColor("awake") : "94A3B8")
+        this.awake := enable
+        try IniWrite(enable ? "1" : "0", Features.path, "Nav", "Awake")
+        Indicator.SetStatus("awake", enable)
+        if notify {
+            ShowTip(enable ? Indicator.BadgeEmoji("awake") " 防休眠: 已开启 (保持亮屏)" : "防休眠: 已关闭"
+                  , 1800, enable ? Indicator.BadgeColor("awake") : "94A3B8")
+        }
     }
 
     ; 双击强杀当前活动窗口进程 (兼容 DWM 卡死"未响应"幽灵窗口)
