@@ -7,7 +7,7 @@
 ; 能力:
 ;   1. 模糊搜索并执行 ye 全部模块功能, 兼作热键速查表 (输入 ? 看全部)
 ;   2. 实时行内计算器:  =1920*0.75+32  /  2**10  /  sqrt(144)  /  0xff+1
-;   3. 本地时间加减: +1h / -15m / +1MIN -30s，回车只复制 HH:mm:ss
+;   3. 日期/时间混合加减与求差: +1d 2h30m / 1d -30m / 2026-12-25 16:30 + 1d 2h / 18:30 - 09:15
 ;   4. Unix 时间戳互转: ts  /  ts 1700000000  /  ts 2026-12-13 21:00:00
 ;   5. 剪贴板/文本编解码: b64 / b64d / url / urld (留空参数自动读剪贴板)
 ;
@@ -90,7 +90,7 @@ class Palette {
             { id: "Layout.Next", icon: "⇄", color: "0284C7", title: "窗口移到下一块显示器",    desc: "保持相对比例跨屏移动上一个活动窗口",   hotkey: "Next Mon",    kw: "monitor screen next kuaping xianshiqi",         needPrev: true,  run: () => Layout.MoveActiveToNextMonitor() },
             { id: "PortCheck.Open", icon: "⚡", color: "2563EB", title: "端口占用查询",            desc: "查端口/进程详情与命令行，支持一键强杀", hotkey: "Alt+Shift+P",   kw: "port netstat pid kill duankou",                needPrev: false, run: () => PortCheck.Open() },
             { id: "ShutdownTimer.Open", icon: "⏰", color: "7C3AED", title: "定时关机 / 重启",         desc: "支持倒计时 (30min) 与指定时间 (23:30)", hotkey: "大写+F4",       kw: "shutdown reboot timer guanji chongqi dingshi", needPrev: false, run: () => ShutdownTimer.Open() },
-            { id: "ShutdownTimer.Cancel", icon: "⏹", color: "EF4444", title: "取消定时关机",            desc: "执行 shutdown -a 撤销计划任务",       hotkey: "shutdown -a",   kw: "shutdown cancel abort quxiao guanji",          needPrev: false, run: () => ShutdownTimer.CancelTask() },
+            { id: "ShutdownTimer.Cancel", icon: "⏹", color: "EF4444", title: "取消定时关机 / 重启",     desc: "执行 shutdown -a 撤销计划任务",       hotkey: "shutdown -a",   kw: "shutdown cancel abort quxiao guanji chongqi reboot", needPrev: false, run: () => ShutdownTimer.CancelTask() },
             { id: "SnipOcr.Pin", icon: "✂", color: "0D9488", title: "框选贴图 (Pin 置顶)",     desc: "框选屏幕区域钉成可缩放置顶悬浮窗",    hotkey: "大写+F1",       kw: "pin snipaste tietu jietu clip f1",             needPrev: false, run: () => SnipOcr.BeginSelect("pin") },
             { id: "SnipOcr.Ocr", icon: "🔍", color: "D97706", title: "框选离线 OCR 取字",       desc: "优先 RapidOCR，自动回退 Windows OCR",   hotkey: "大写+O",        kw: "ocr text shibie quzi wenzi",                   needPrev: false, run: () => SnipOcr.BeginSelect("ocr") },
             { id: "SnipOcr.Clear", icon: "⌫", color: "64748B", title: "关闭全部屏幕贴图",        desc: "一键清除所有置顶贴图悬浮窗",          hotkey: "",              kw: "pin close clear tietu guanbi",                 needPrev: false, run: () => SnipOcr.CloseAllPins() },
@@ -219,6 +219,9 @@ class Palette {
 
         for msg, fn in this.msgHandlers
             OnMessage(msg, fn)
+
+        if Config.Modules.Get("ShutdownTimer", false)
+            ShutdownTimer.SyncScheduled()
 
         this.Refresh(false)
         g.Show("x" this.winX " y" this.winY " w" this.winW " h" this.winH)
@@ -398,7 +401,16 @@ class Palette {
                 Gdip.DrawText(L, item.title, enabled ? 0xFF18181B : 0xFF71717A, tx, cardY + Round(5 * s),  tw, Round(21 * s)
                             , "Microsoft YaHei", 13.5 * s, isSel ? 1 : 0, 0, 1)
                 desc := item.desc
-                Gdip.DrawText(L, enabled ? desc : "已禁用 · 点击右侧开关重新启用", 0xFF71717A, tx, cardY + Round(27 * s), tw, Round(17 * s)
+                descColor := 0xFF71717A
+                if enabled && item.HasOwnProp("id") && Config.Modules.Get("ShutdownTimer", false)
+                 && (item.id = "ShutdownTimer.Open" || item.id = "ShutdownTimer.Cancel") {
+                    sd := ShutdownTimer.GetStatusDisplay(false)
+                    if sd.active {
+                        desc := (item.id = "ShutdownTimer.Cancel") ? (sd.shortText " · 回车撤销") : sd.shortText
+                        descColor := Gdip.Argb(sd.color, 235)
+                    }
+                }
+                Gdip.DrawText(L, enabled ? desc : "已禁用 · 点击右侧开关重新启用", descColor, tx, cardY + Round(27 * s), tw, Round(17 * s)
                             , "Microsoft YaHei", 11.0 * s, 0, 0, 1)
             }
 
@@ -676,14 +688,37 @@ class Palette {
         this.SetSelected(next)
     }
 
+    static HasLiveShutdownItem() {
+        if !Config.Modules.Get("ShutdownTimer", false)
+            return false
+        sd := ShutdownTimer.GetStatusDisplay(false)
+        if !sd.hasCountdown
+            return false
+        for item in this.items {
+            if item.HasOwnProp("id") && (item.id = "ShutdownTimer.Open" || item.id = "ShutdownTimer.Cancel")
+                return true
+        }
+        return false
+    }
+
     ; 时间更新只替换首行，避免每秒把用户选中的命令重置到第一行。
     static TickOffset() {
-        if !IsObject(this.gui) || !this.items.Length || !this.items[1].HasOwnProp("liveTime")
+        if !IsObject(this.gui) || !this.items.Length
             return
-        this.items[1] := this.EvalInlineTools(this.items[1].liveTime)[1]
-        if this.items[1].HasOwnProp("liveTime")
-            SetTimer this.offsetTimer, -(1000 - A_MSec)
+        liveTime := this.items[1].HasOwnProp("liveTime")
+        if liveTime {
+            res := this.EvalInlineTools(this.items[1].liveTime)
+            if res.Length {
+                this.items[1] := res[1]
+                liveTime := this.items[1].HasOwnProp("liveTime")
+            } else {
+                liveTime := false
+            }
+        }
+        liveShut := this.HasLiveShutdownItem()
         this.Paint()
+        if (liveTime || liveShut)
+            SetTimer this.offsetTimer, -(1000 - A_MSec)
     }
 
     static Refresh(repaint := true) {
@@ -693,14 +728,13 @@ class Palette {
         list := []
 
         toolItems := this.disabledOnly ? [] : this.EvalInlineTools(raw)
-        ; 仅在显示相对时间时，按下一秒的边界重新计算。
-        live := toolItems.Length && toolItems[1].HasOwnProp("liveTime")
-        SetTimer this.offsetTimer, live ? -(1000 - A_MSec) : 0
+        ; 仅在显示相对时间或活跃的定时关机倒计时时，按下一秒的边界重新计算。
+        liveTime := toolItems.Length && toolItems[1].HasOwnProp("liveTime")
         for it in toolItems
             list.Push(it)
 
         ; 计算结果固定在最前面，其余命令单独按匹配度排序。
-        if !toolItems.Length || live || toolItems[1].HasOwnProp("numericResult") {
+        if !toolItems.Length || liveTime || toolItems[1].HasOwnProp("numericResult") {
             pool := this.BuildCommandPool()
             if (raw = "" || raw = "?") {
                 for cmd in pool
@@ -726,6 +760,8 @@ class Palette {
         this.selIdx    := (list.Length > 0) ? 1 : 0
         this.hoverIdx  := 0
         this.scrollTop := 1
+
+        SetTimer this.offsetTimer, (liveTime || this.HasLiveShutdownItem()) ? -(1000 - A_MSec) : 0
 
         ; 根据结果条数动态调整窗口高度 (1~7 行), 顶部坐标保持不变
         newH := this.CalcWinHeight(list.Length)
@@ -829,19 +865,20 @@ class Palette {
             return this.ToolUrl(arg, isDec, m[2] = "")
         }
 
-        if raw = "date"
-            return this.TimeOffset("0d")
-        if raw = "time"
-            return this.TimeOffset("0s")
+        lowRaw := StrLower(raw)
+        if lowRaw = "date"
+            return this.ApplyTimeOffset("0d", A_Now, "date", raw, "")
+        if lowRaw = "time"
+            return this.ApplyTimeOffset("0s", A_Now, "time", raw, "")
+        if lowRaw = "now"
+            return this.ApplyTimeOffset("0d 0s", A_Now, "datetime", raw, "")
 
         explicitCalc := SubStr(raw, 1, 1) = "="
         expr := explicitCalc ? Trim(SubStr(raw, 2)) : raw
-        ; 首段有时间单位才解析，普通数字算式仍交给计算器。
-        if RegExMatch(expr, "i)^[+-]?\s*\d*\s*[ywdhms]") {
-            offset := this.TimeOffset(expr)
-            if offset.Length
-                return offset
-        }
+        ; 日期/时间混合加减（支持相对当前时间、指定日期/时间基准、以及两时间求差）
+        dtRes := this.EvalDateTimeExpr(expr, A_Now, explicitCalc, raw)
+        if dtRes.Length
+            return dtRes
         numericInput := RegExMatch(expr, "i)^(?:\d+(?:\.\d+)?|0x[0-9a-f]+)$")
         formula := RegExMatch(expr, "[+\-*/%^()]") && RegExMatch(expr, "^[\d\s.+\-*/%^()a-zA-Z_,]+$")
         if expr != "" && (explicitCalc || numericInput || formula) {
@@ -911,75 +948,316 @@ class Palette {
         return Format("{:04d}{:02d}{:02d}", year, month, day) SubStr(stamp, 9)
     }
 
-    ; 首段默认加法，后续沿用最近的正负号。省略单位时按年→月→周→天或时→分→秒递推。
-    static TimeOffset(expr, now := A_Now) {
-        static dates := Map("y", 1, "mo", 2, "w", 3, "d", 4)
-        static times := Map("h", 1, "min", 2, "m", 2, "s", 3)
-        static factors := [3600, 60, 1]
+    static DaysInMonth(y, m) {
+        static days := [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        if (m = 2 && (Mod(y, 400) = 0 || (Mod(y, 4) = 0 && Mod(y, 100) != 0)))
+            return 29
+        return days[m]
+    }
+
+    ; 解析显式日期/时间字面量: YYYY-MM-DD[ HH:mm[:ss]] / MM/DD HH:mm[:ss] / HH:mm[:ss] / now|today|date|time
+    static ParseDateTimeLiteral(str, now := A_Now, allowShortDate := false, defaultDate := "") {
+        s := Trim(StrReplace(StrReplace(str, "：", ":"), "／", "/"))
+        if (s = "")
+            return ""
+        low := StrLower(s)
+        if (low = "now")
+            return { ts: now, kind: "datetime", isNow: true, label: FormatTime(now, "yyyy-MM-dd HH:mm:ss") }
+        if (low = "today" || low = "date")
+            return { ts: now, kind: "date", isNow: true, label: FormatTime(now, "yyyy/MM/dd") }
+        if (low = "time")
+            return { ts: now, kind: "time", isNow: true, label: FormatTime(now, "HH:mm:ss") }
+
+        baseDate := (defaultDate != "") ? defaultDate : SubStr(now, 1, 8)
+        if RegExMatch(s, "^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$", &m) {
+            y := Integer(m[1]), mo := Integer(m[2]), d := Integer(m[3])
+            if (y < 1601 || y > 9999 || mo < 1 || mo > 12 || d < 1 || d > this.DaysInMonth(y, mo))
+                return ""
+            hasT := (m[4] != "")
+            hh := hasT ? Integer(m[4]) : 0
+            mi := hasT ? Integer(m[5]) : 0
+            ss := (hasT && m[6] != "") ? Integer(m[6]) : 0
+            if (hh > 23 || mi > 59 || ss > 59)
+                return ""
+            ts := Format("{:04d}{:02d}{:02d}{:02d}{:02d}{:02d}", y, mo, d, hh, mi, ss)
+            return {
+                ts: ts, kind: hasT ? "datetime" : "date", isNow: false,
+                label: hasT ? FormatTime(ts, "yyyy-MM-dd HH:mm:ss") : FormatTime(ts, "yyyy/MM/dd")
+            }
+        }
+        if RegExMatch(s, "^(\d{1,2})[-/](\d{1,2})\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$", &m) {
+            y := Integer(SubStr(baseDate, 1, 4)), mo := Integer(m[1]), d := Integer(m[2])
+            if (mo < 1 || mo > 12 || d < 1 || d > this.DaysInMonth(y, mo))
+                return ""
+            hh := Integer(m[3]), mi := Integer(m[4]), ss := (m[5] != "") ? Integer(m[5]) : 0
+            if (hh > 23 || mi > 59 || ss > 59)
+                return ""
+            ts := Format("{:04d}{:02d}{:02d}{:02d}{:02d}{:02d}", y, mo, d, hh, mi, ss)
+            return { ts: ts, kind: "datetime", isNow: false, label: FormatTime(ts, "yyyy-MM-dd HH:mm:ss") }
+        }
+        if (allowShortDate && RegExMatch(s, "^(\d{1,2})/(\d{1,2})$", &m)) {
+            y := Integer(SubStr(baseDate, 1, 4)), mo := Integer(m[1]), d := Integer(m[2])
+            if (mo < 1 || mo > 12 || d < 1 || d > this.DaysInMonth(y, mo))
+                return ""
+            ts := Format("{:04d}{:02d}{:02d}000000", y, mo, d)
+            return { ts: ts, kind: "date", isNow: false, label: FormatTime(ts, "yyyy/MM/dd") }
+        }
+        if RegExMatch(s, "^(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$", &m) {
+            hh := Integer(m[1]), mi := Integer(m[2]), ss := (m[3] != "") ? Integer(m[3]) : 0
+            if (hh > 23 || mi > 59 || ss > 59)
+                return ""
+            ts := baseDate Format("{:02d}{:02d}{:02d}", hh, mi, ss)
+            return { ts: ts, kind: "time", isNow: false, label: FormatTime(ts, "HH:mm:ss") }
+        }
+        return ""
+    }
+
+    ; 解析由 y/mo/w/d/h/min/m/s 组成的日期/时间混合偏移串。
+    ; 首段默认加法，后续沿用最近的正负号。省略单位时按年→月→周→天→时→分→秒递推。
+    static ParseOffsetTokens(expr) {
+        static units := Map(
+            "y", 1, "yr", 1, "yrs", 1, "year", 1, "years", 1,
+            "mo", 2, "mos", 2, "month", 2, "months", 2,
+            "w", 3, "wk", 3, "wks", 3, "week", 3, "weeks", 3,
+            "d", 4, "day", 4, "days", 4,
+            "h", 5, "hr", 5, "hrs", 5, "hour", 5, "hours", 5,
+            "min", 6, "mins", 6, "minute", 6, "minutes", 6, "m", 6,
+            "s", 7, "sec", 7, "secs", 7, "second", 7, "seconds", 7
+        )
+        static factors := [0, 0, 604800, 86400, 3600, 60, 1]
         static maxSpan := DateDiff("99991231235959", "16010101000000", "Seconds")
-        isDate := RegExMatch(expr, "i)^[+-]?\s*\d*\s*(mo|[ywd])")
-        units := isDate ? dates : times
+        static tokRe := "i)\G([+-]?)\s*(\d+(?:\.\d+)?)?\s*(years?|yrs?|months?|mos?|weeks?|wks?|days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[ywdhms])?\s*"
+
+        s := Trim(expr)
+        if (s = "")
+            return ""
         pos := 1
-        seconds := 0
+        len := StrLen(s)
         months := 0
+        seconds := 0
         sign := 1
         unit := 0
-        try {
-            while pos <= StrLen(expr) {
-                if !RegExMatch(expr, "i)\G([+-]?)\s*(\d*)\s*(min|mo|[ywdhms])?\s*", &part, pos) || !part.Len
-                    return []
-                if part[3] != "" {
-                    nextUnit := units.Get(StrLower(part[3]), 0)
-                    if !nextUnit
-                        return []
-                    ; 字母连写只接受降序，避免截走 sms 等菜单搜索词。
-                    if unit && part[1] = "" && part[2] = "" && nextUnit <= unit
-                        return []
-                    unit := nextUnit
-                } else if unit && unit < (isDate ? 4 : 3) {
-                    unit++
-                } else {
-                    return []
-                }
-                amount := part[2] = "" ? 0 : Integer(part[2])
-                if part[1] != ""
-                    sign := part[1] = "-" ? -1 : 1
-                if isDate && unit <= dates["mo"] {
-                    if amount > 120000
-                        throw ValueError()
-                    months += sign * amount * (unit = dates["y"] ? 12 : 1)
-                } else {
-                    factor := isDate ? (unit = dates["w"] ? 604800 : 86400) : factors[unit]
-                    if amount > maxSpan // factor
-                        throw ValueError()
-                    seconds += sign * amount * factor
-                }
+        hasDate := false
+        hasTime := false
+        while pos <= len {
+            if !RegExMatch(s, tokRe, &part, pos) || !part.Len
+                return ""
+            ; 输入末尾刚敲了 +/- 还没输数字时，保持前序结果不闪烁
+            if (part[1] != "" && part[2] = "" && part[3] = "" && unit > 0 && pos + part.Len > len) {
                 pos += part.Len
+                break
             }
-            base := months ? this.AddMonths(now, months) : now
-            if seconds < DateDiff("16010101000000", base, "Seconds")
-                || seconds > DateDiff("99991231235959", base, "Seconds")
+            if part[3] != "" {
+                nextUnit := units.Get(StrLower(part[3]), 0)
+                if !nextUnit
+                    return ""
+                ; 字母连写只接受降序，避免截走 sms / shu 等菜单搜索词。
+                if unit && part[1] = "" && part[2] = "" && nextUnit <= unit
+                    return ""
+                unit := nextUnit
+            } else if unit && unit < 7 {
+                unit++
+            } else {
+                return ""
+            }
+            val := part[2] = "" ? 0.0 : Number(part[2])
+            if part[1] != ""
+                sign := part[1] = "-" ? -1 : 1
+            if (part[3] != "" || part[2] != "") {
+                if (unit <= 4)
+                    hasDate := true
+                else
+                    hasTime := true
+            }
+            if (unit <= 2) {
+                mVal := (unit = 1) ? (val * 12.0) : val
+                if (mVal > 120000)
+                    throw ValueError()
+                wholeM := Floor(mVal)
+                fracM  := mVal - wholeM
+                months += sign * wholeM
+                if (fracM > 0) {
+                    extraSec := Round(fracM * 2592000)
+                    seconds += sign * extraSec
+                    if (Mod(extraSec, 86400) != 0)
+                        hasTime := true
+                }
+            } else {
+                factor := factors[unit]
+                if (val > maxSpan / factor)
+                    throw ValueError()
+                deltaSec := Round(val * factor)
+                if (Abs(seconds + sign * deltaSec) > maxSpan)
+                    throw ValueError()
+                seconds += sign * deltaSec
+                if (unit <= 4 && Mod(deltaSec, 86400) != 0)
+                    hasTime := true
+            }
+            pos += part.Len
+        }
+        return { months: months, seconds: seconds, hasDate: hasDate, hasTime: hasTime }
+    }
+
+    static FormatDiffDuration(absSec) {
+        if (absSec = 0)
+            return "0秒"
+        rem := absSec
+        parts := []
+        for item in [{ u: "天", v: 86400 }, { u: "小时", v: 3600 }, { u: "分", v: 60 }, { u: "秒", v: 1 }] {
+            if (rem >= item.v) {
+                cnt := rem // item.v
+                rem := Mod(rem, item.v)
+                parts.Push(cnt item.u)
+            }
+        }
+        out := ""
+        for i, p in parts
+            out .= (i > 1 ? " " : "") p
+        return out
+    }
+
+    ; 统一入口: 支持
+    ;   1) 指定日期/时间 ± 混合偏移 (2026-12-25 16:30 + 1d 2h / 2026/12/25 - 1mo 3h / 16:30 + 1d 2h)
+    ;   2) 两个日期/时间求差       (2026-12-31 23:59:59 - 2026-12-25 16:30 / 18:30 - 09:15 / 2026-12-31 - now)
+    ;   3) 相对当前时间混合加减     (+1d 2h30m / 1d -30m / 1y 2mo 3d 4h 5m / 2h +1d)
+    static EvalDateTimeExpr(expr, now := A_Now, explicitCalc := false, liveKey := "") {
+        s := Trim(StrReplace(StrReplace(expr, "：", ":"), "／", "/"))
+        if (s = "")
+            return []
+        if (liveKey = "")
+            liveKey := expr
+
+        baseStr := "", rest := "", allowShort := false
+        if RegExMatch(s, "^(\d{4}[-/]\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{1,2}(?::\d{1,2})?)\s*([+-].*)$", &m)
+            baseStr := m[1], rest := m[2]
+        else if RegExMatch(s, "^(\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{1,2}(?::\d{1,2})?)\s*([+-].*)$", &m)
+            baseStr := m[1], rest := m[2]
+        else if RegExMatch(s, "^(\d{4}[-/]\d{1,2}[-/]\d{1,2})\s*([+-].*)$", &m)
+            baseStr := m[1], rest := m[2]
+        else if RegExMatch(s, "^(\d{1,2}/\d{1,2})\s*([+-].*)$", &m)
+            baseStr := m[1], rest := m[2], allowShort := true
+        else if RegExMatch(s, "^(\d{1,2}:\d{1,2}(?::\d{1,2})?)\s*([+-].*)$", &m)
+            baseStr := m[1], rest := m[2]
+        else if RegExMatch(s, "i)^(now|today|date|time)\s*([+-].*)$", &m)
+            baseStr := m[1], rest := m[2]
+
+        if (baseStr != "") {
+            base := this.ParseDateTimeLiteral(baseStr, now, allowShort)
+            if IsObject(base) {
+                ; 1) 两个日期/时间相减求差 (explicit '=' 模式下保留纯数字算式优先)
+                if (!explicitCalc && SubStr(rest, 1, 1) = "-") {
+                    rhs := this.ParseDateTimeLiteral(SubStr(rest, 2), now, false, SubStr(base.ts, 1, 8))
+                    if IsObject(rhs) {
+                        diffSec := DateDiff(base.ts, rhs.ts, "Seconds")
+                        absSec  := Abs(diffSec)
+                        signStr := (diffSec < 0) ? "-" : ""
+                        title   := signStr this.FormatDiffDuration(absSec)
+                        if (absSec = 0)
+                            desc := "时间相同   ·   回车复制"
+                        else if (Mod(absSec, 86400) = 0)
+                            desc := "共 " (absSec // 86400) " 天 (" (absSec // 3600) " 小时)   ·   回车复制"
+                        else if (absSec >= 3600)
+                            desc := "共 " this.FormatNumber(Round(absSec / 3600, 2)) " 小时 (" absSec " 秒)   ·   回车复制"
+                        else
+                            desc := "共 " this.FormatNumber(Round(absSec / 60, 2)) " 分钟 (" absSec " 秒)   ·   回车复制"
+                        item := {
+                            icon: "Δ", color: "7C3AED", hotkey: "Diff",
+                            title: title, desc: desc,
+                            needPrev: false, run: this.MakeCopyAction(title, "已复制时间差")
+                        }
+                        if (base.isNow || rhs.isNow)
+                            item.liveTime := liveKey
+                        return [item]
+                    }
+                }
+                ; 2) 指定基准日期/时间 ± 混合偏移
+                res := this.ApplyTimeOffset(rest, base.ts, base.kind, base.isNow ? liveKey : "", base.isNow ? "" : base.label)
+                if res.Length
+                    return res
+            }
+        }
+
+        ; 3) 相对当前时间的日期/时间混合加减 (首段必须含有效单位)
+        if RegExMatch(s, "i)^[+-]?\s*(?:\d+(?:\.\d+)?)?\s*(?:years?|yrs?|months?|mos?|weeks?|wks?|days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[ywdhms])")
+            return this.TimeOffset(s, now, liveKey)
+        return []
+    }
+
+    static TimeOffset(expr, now := A_Now, liveKey := "") {
+        return this.ApplyTimeOffset(expr, now, "", liveKey != "" ? liveKey : expr, "")
+    }
+
+    static ApplyTimeOffset(expr, baseNow, baseKind := "", liveKey := "", baseLabel := "") {
+        try {
+            parsed := this.ParseOffsetTokens(expr)
+            if !IsObject(parsed)
+                return []
+            base := parsed.months ? this.AddMonths(baseNow, parsed.months) : baseNow
+            if parsed.seconds < DateDiff("16010101000000", base, "Seconds")
+                || parsed.seconds > DateDiff("99991231235959", base, "Seconds")
                 throw ValueError()
-            target := DateAdd(base, seconds, "Seconds")
-            if isDate {
-                day := FormatTime(target, "yyyy/MM/dd")
-                return [{
-                    icon: "📅", color: "0D9488", hotkey: "Date", liveTime: expr,
-                    title: day, desc: target = now ? "今日日期（回车复制）" : "日期计算（回车复制）",
-                    needPrev: false, run: this.MakeCopyAction(day, "已复制日期")
-                }]
+            target := DateAdd(base, parsed.seconds, "Seconds")
+
+            ; 决定展示模式: 纯日期 / 纯时间 / 日期时间混合
+            ; 相对当前时间带日期单位但省略时分秒时 (如 3d)，默认按 +0h 计算，展示完整日期时间。
+            if (baseKind = "datetime") {
+                mode := "datetime"
+            } else if (baseKind = "date") {
+                mode := parsed.hasTime ? "datetime" : "date"
+            } else if (baseKind = "time") {
+                mode := parsed.hasDate ? "datetime" : "time"
+            } else {
+                mode := parsed.hasDate ? "datetime" : "time"
             }
+
+            if (mode = "date") {
+                day := FormatTime(target, "yyyy/MM/dd")
+                desc := (baseLabel != "")
+                    ? ("基准 " baseLabel "   ·   回车复制日期")
+                    : (target = baseNow ? "今日日期（回车复制）" : "日期计算（回车复制）")
+                item := {
+                    icon: "📅", color: "0D9488", hotkey: "Date",
+                    title: day, desc: desc,
+                    needPrev: false, run: this.MakeCopyAction(day, "已复制日期")
+                }
+                if (liveKey != "")
+                    item.liveTime := liveKey
+                return [item]
+            }
+
+            if (mode = "datetime") {
+                full := FormatTime(target, "yyyy-MM-dd HH:mm:ss")
+                desc := (baseLabel != "")
+                    ? ("基准 " baseLabel "   ·   回车复制日期时间")
+                    : (target = baseNow ? "当前日期时间（回车复制）" : "当前 " FormatTime(baseNow, "yyyy-MM-dd HH:mm:ss") "   ·   回车复制日期时间")
+                item := {
+                    icon: "📅", color: "2563EB", hotkey: "DateTime",
+                    title: full, desc: desc,
+                    needPrev: false, run: this.MakeCopyAction(full, "已复制日期时间")
+                }
+                if (liveKey != "")
+                    item.liveTime := liveKey
+                return [item]
+            }
+
             clock := FormatTime(target, "HH:mm:ss")
-            crossDay := SubStr(target, 1, 8) != SubStr(now, 1, 8)
+            crossDay := SubStr(target, 1, 8) != SubStr(baseNow, 1, 8)
+            copyVal := (baseLabel != "" && crossDay) ? (FormatTime(target, "yyyy-MM-dd ") clock) : clock
+            desc := (baseLabel != "")
+                ? ("基准 " baseLabel "   ·   回车复制" (crossDay ? "日期时间" : "时间"))
+                : (parsed.seconds = 0 ? "当前本地时间（回车复制）" : "本地时间 " FormatTime(baseNow, "HH:mm:ss") "   ·   回车只复制时间")
+            item := {
+                icon: "🕒", color: "2563EB", hotkey: "Time",
+                title: crossDay ? FormatTime(target, "yyyy-MM-dd ") clock : clock,
+                desc: desc,
+                needPrev: false, run: this.MakeCopyAction(copyVal, "已复制时间")
+            }
+            if (liveKey != "")
+                item.liveTime := liveKey
+            return [item]
         } catch {
             return [{icon: "🕒", color: "EF4444", title: "时间超出范围", desc: "请缩小时间偏移量", hotkey: "Time"}]
         }
-        return [{
-            icon: "🕒", color: "2563EB", hotkey: "Time", liveTime: expr,
-            title: crossDay ? FormatTime(target, "yyyy-MM-dd ") clock : clock,
-            desc: seconds = 0 ? "当前本地时间（回车复制）" : "本地时间 " FormatTime(now, "HH:mm:ss") "   ·   回车只复制时间",
-            needPrev: false, run: this.MakeCopyAction(clock, "已复制时间")
-        }]
     }
 
     ; --- 时间戳工具 ---

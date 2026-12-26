@@ -24,9 +24,13 @@ class ShutdownTimer {
     static rbAtTime   := ""
     static rbShut     := ""
     static rbReboot   := ""
+    static txtStatus  := ""
     static txtPrev    := ""
     static txtCmd     := ""
     static clearTimer := ""
+    static statusTimer := ""
+    static scheduled  := ""
+    static lastStatusStyle := ""
 
     static MAX_SECONDS := 315360000   ; Windows shutdown -t 上限 (10年)
 
@@ -42,29 +46,29 @@ class ShutdownTimer {
 
     static Start() {
         Features.Bind("ShutdownTimer.Open", "F4", (*) => this.Open(), (*) => Nav.capsDown)
-        this.RestoreScheduled()
+        this.SyncScheduled()
     }
 
     static BootEpoch() {
         return DateDiff(A_Now, "19700101000000", "Seconds") - (A_TickCount // 1000)
     }
 
-    ; 直接通过 Windows Event Log (wevtapi.dll) 查询系统真实定时任务类型:
-    ; 返回 "-s" (待关机) / "-r" (待重启) / "" (无任务) / "err" (查询失败)
-    static QuerySystemShutdownMode() {
+    ; 直接通过 Windows Event Log (wevtapi.dll) 查询系统真实定时任务状态:
+    ; 返回 { active, err, action("-s"|"-r"|""), recordId, createdTs }
+    static QuerySystemShutdownInfo() {
         static wevt := DllCall("LoadLibrary", "Str", "wevtapi.dll", "Ptr")
         if !wevt
-            return "err"
+            return { active: false, err: true, action: "", recordId: "", createdTs: "" }
         query := "*[System[(EventID=1074 or EventID=1075 or EventID=6005)]]"
         ; 0x201 = EvtQueryChannelPath (0x1) | EvtQueryReverseDirection (0x200)
         hQuery := DllCall("wevtapi\EvtQuery", "Ptr", 0, "WStr", "System", "WStr", query, "UInt", 0x201, "Ptr")
         if !hQuery
-            return "err"
+            return { active: false, err: true, action: "", recordId: "", createdTs: "" }
         hEvt := 0, returned := 0
         ok := DllCall("wevtapi\EvtNext", "Ptr", hQuery, "UInt", 1, "Ptr*", &hEvt, "UInt", 300, "UInt", 0, "UInt*", &returned)
         DllCall("wevtapi\EvtClose", "Ptr", hQuery)
         if (!ok || returned < 1 || !hEvt)
-            return ""
+            return { active: false, err: false, action: "", recordId: "", createdTs: "" }
         bufSize := 8192
         buf := Buffer(bufSize, 0)
         used := 0, propCnt := 0
@@ -72,41 +76,157 @@ class ShutdownTimer {
                           , "UInt", bufSize, "Ptr", buf, "UInt*", &used, "UInt*", &propCnt)
         DllCall("wevtapi\EvtClose", "Ptr", hEvt)
         if !rendered
-            return "err"
+            return { active: false, err: true, action: "", recordId: "", createdTs: "" }
         xml := StrGet(buf, "UTF-16")
         if !RegExMatch(xml, "<EventID[^>]*>(\d+)</EventID>", &m)
-            return "err"
+            return { active: false, err: true, action: "", recordId: "", createdTs: "" }
         if (Integer(m[1]) != 1074)
-            return ""
+            return { active: false, err: false, action: "", recordId: "", createdTs: "" }
+
+        action := "-s"
         if RegExMatch(xml, "i)<Data[^>]*Name=['`"]param5['`"][^>]*>([^<]*)</Data>", &pm) {
             if (InStr(pm[1], "重新启动") || InStr(pm[1], "重启") || InStr(pm[1], "restart"))
-                return "-r"
+                action := "-r"
         }
-        return "-s"
+        recordId := RegExMatch(xml, "<EventRecordID>(\d+)</EventRecordID>", &rm) ? rm[1] : ""
+        createdTs := ""
+        if RegExMatch(xml, "SystemTime=['`"](\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})", &tm) {
+            utcTs := tm[1] tm[2] tm[3] tm[4] tm[5] tm[6]
+            tzOff := DateDiff(A_Now, A_NowUTC, "Seconds")
+            createdTs := DateAdd(utcTs, tzOff, "Seconds")
+        }
+        return { active: true, err: false, action: action, recordId: recordId, createdTs: createdTs }
+    }
+
+    static QuerySystemShutdownMode() {
+        info := this.QuerySystemShutdownInfo()
+        if info.err
+            return "err"
+        return info.active ? info.action : ""
     }
 
     static RestoreScheduled() {
-        sysMode := this.QuerySystemShutdownMode()
-        if (sysMode = "") {
-            this.ClearPersistedTask()
-            return
+        return this.SyncScheduled()
+    }
+
+    static SyncScheduled() {
+        sys := this.QuerySystemShutdownInfo()
+        if (!sys.err && !sys.active) {
+            this.ClearScheduled()
+            return ""
         }
 
-        targetTs  := IniRead(Features.path, "ShutdownTimer", "TargetTs", "")
-        savedBoot := IniRead(Features.path, "ShutdownTimer", "BootEpoch", "")
-        savedAct  := IniRead(Features.path, "ShutdownTimer", "Action", "-s")
-        actFlag   := (sysMode = "-s" || sysMode = "-r") ? sysMode : savedAct
+        targetTs   := IniRead(Features.path, "ShutdownTimer", "TargetTs", "")
+        savedBoot  := IniRead(Features.path, "ShutdownTimer", "BootEpoch", "")
+        savedAct   := IniRead(Features.path, "ShutdownTimer", "Action", "-s")
+        savedRecId := IniRead(Features.path, "ShutdownTimer", "EventRecordID", "")
+        actFlag    := (!sys.err && sys.active) ? sys.action : savedAct
 
-        if (targetTs != "" && savedBoot != "" && Abs(this.BootEpoch() - Integer(savedBoot)) <= 30) {
+        bootMatch := (savedBoot != "" && Abs(this.BootEpoch() - Integer(savedBoot)) <= 30)
+        recMatch  := (sys.err || savedRecId = "" || sys.recordId = "" || savedRecId = sys.recordId)
+        actMatch  := (sys.err || savedAct = sys.action)
+
+        if (targetTs != "" && bootMatch && recMatch && actMatch) {
             rem := DateDiff(targetTs, A_Now, "Seconds")
             if (rem > 0) {
-                this.MarkScheduled(rem, targetTs, false, actFlag)
-                return
+                recId := (savedRecId != "") ? savedRecId : sys.recordId
+                this.MarkScheduled(rem, targetTs, false, actFlag, recId, sys.createdTs)
+                return this.scheduled
             }
         }
-        if (sysMode = "-s" || sysMode = "-r") {
-            Indicator.ShutdownAction := sysMode
+
+        if (!sys.err && sys.active) {
+            if (targetTs != "")
+                this.ClearPersistedTask()
+            this.scheduled := {
+                active:    true,
+                action:    actFlag,
+                targetTs:  "",
+                createdTs: sys.createdTs,
+                recordId:  sys.recordId,
+                source:    "external"
+            }
+            wasOn := Indicator.Status.Get("shutdown", false)
+            Indicator.ShutdownAction := actFlag
             Indicator.SetStatus("shutdown", true)
+            if (wasOn && IsObject(Indicator.layered))
+                Indicator.Tick()
+            return this.scheduled
+        }
+
+        this.scheduled := ""
+        return ""
+    }
+
+    static GetScheduledInfo(sync := false) {
+        if sync
+            return this.SyncScheduled()
+        if !IsObject(this.scheduled)
+            return ""
+        if (this.scheduled.targetTs != "" && DateDiff(this.scheduled.targetTs, A_Now, "Seconds") <= 0)
+            return this.SyncScheduled()
+        return this.scheduled
+    }
+
+    static ActionText(flag) => (flag = "-r") ? "重启" : "关机"
+
+    static FormatTargetShort(targetTs) {
+        if (SubStr(targetTs, 1, 8) = SubStr(A_Now, 1, 8))
+            return "今天 " FormatTime(targetTs, "HH:mm:ss")
+        if (SubStr(targetTs, 1, 4) = A_YYYY)
+            return FormatTime(targetTs, "MM-dd HH:mm:ss")
+        return FormatTime(targetTs, "yyyy-MM-dd HH:mm:ss")
+    }
+
+    ; 返回给弹窗 / 命令面板展示的状态对象 { active, action, text, shortText, color, hasCountdown }
+    static GetStatusDisplay(sync := false) {
+        info := this.GetScheduledInfo(sync)
+        if !IsObject(info) {
+            return {
+                active:       false,
+                action:       "",
+                text:         "当前无已计划的定时关机 / 重启任务",
+                shortText:    "",
+                color:        "64748B",
+                hasCountdown: false
+            }
+        }
+
+        act := this.ActionText(info.action)
+        col := (info.action = "-r") ? "D97706" : "DC2626"
+        if (info.targetTs != "") {
+            rem       := Max(0, DateDiff(info.targetTs, A_Now, "Seconds"))
+            fullTime  := FormatTime(info.targetTs, "yyyy-MM-dd HH:mm:ss")
+            shortTime := this.FormatTargetShort(info.targetTs)
+            remStr    := this.FormatDuration(rem)
+            return {
+                active:       true,
+                action:       act,
+                text:         "当前已计划" act ": " fullTime " (剩余 " remStr ")",
+                shortText:    "已计划" act ": " shortTime " (剩余 " remStr ")",
+                color:        col,
+                hasCountdown: true
+            }
+        }
+
+        if (info.createdTs != "") {
+            at := this.FormatTargetShort(info.createdTs)
+            return {
+                active:       true,
+                action:       act,
+                text:         "当前已有外部计划的" act "任务 (设定于 " at "，系统未提供预计时间)",
+                shortText:    "已计划" act " (外部设定于 " at "，预计时间未知)",
+                color:        col,
+                hasCountdown: false
+            }
+        }
+        return {
+            active:       true,
+            action:       act,
+            text:         "当前已有外部计划的" act "任务 (系统未提供预计时间)",
+            shortText:    "已计划" act " (外部设定，预计时间未知)",
+            color:        col,
+            hasCountdown: false
         }
     }
 
@@ -118,11 +238,15 @@ class ShutdownTimer {
         }
     }
 
-    static SavePersistedTask(targetTs, flag := "-s") {
+    static SavePersistedTask(targetTs, flag := "-s", recordId := "") {
         try {
             IniWrite(targetTs, Features.path, "ShutdownTimer", "TargetTs")
             IniWrite(this.BootEpoch(), Features.path, "ShutdownTimer", "BootEpoch")
             IniWrite(flag, Features.path, "ShutdownTimer", "Action")
+            if (recordId != "")
+                IniWrite(recordId, Features.path, "ShutdownTimer", "EventRecordID")
+            else
+                IniDelete(Features.path, "ShutdownTimer", "EventRecordID")
         }
     }
 
@@ -131,16 +255,19 @@ class ShutdownTimer {
             IniDelete(Features.path, "ShutdownTimer", "TargetTs")
             IniDelete(Features.path, "ShutdownTimer", "BootEpoch")
             IniDelete(Features.path, "ShutdownTimer", "Action")
+            IniDelete(Features.path, "ShutdownTimer", "EventRecordID")
         }
     }
 
     static Open() {
         this.Close()
 
-        g := Gui("+AlwaysOnTop -MinimizeBox -MaximizeBox", "定时关机")
+        g := Gui("+AlwaysOnTop -MinimizeBox -MaximizeBox", "定时关机 / 重启")
         g.SetFont("s9.5", "Microsoft YaHei")
 
-        g.Add("Text", "xm ym", "输入倒计时 (30min / 1h30min) 或指定时间 (2026/12/13 23:30 / 12:13 / :13 / ::14):")
+        st := g.Add("Text", "xm ym w480 c64748B", "当前无已计划的定时关机 / 重启任务")
+
+        g.Add("Text", "xm y+10", "输入倒计时 (30min / 1h30min) 或指定时间 (2026/12/13 23:30 / 12:13 / :13 / ::14):")
         ed := g.Add("Edit", "xm y+6 w480")
         ed.OnEvent("Change", (*) => this.UpdatePreview())
 
@@ -165,15 +292,18 @@ class ShutdownTimer {
         g.OnEvent("Escape", (*) => this.Close())
         g.OnEvent("Close",  (*) => this.Close())
 
-        this.gui        := g
-        this.edInput    := ed
-        this.rbShut     := rbS
-        this.rbReboot   := rbR
-        this.rbDuration := rbD
-        this.rbAtTime   := rbT
-        this.txtPrev    := prev
-        this.txtCmd     := cmd
+        this.gui             := g
+        this.txtStatus       := st
+        this.lastStatusStyle := ""
+        this.edInput         := ed
+        this.rbShut          := rbS
+        this.rbReboot        := rbR
+        this.rbDuration      := rbD
+        this.rbAtTime        := rbT
+        this.txtPrev         := prev
+        this.txtCmd          := cmd
 
+        this.RefreshStatusBar(true)
         g.Show()
         ; 记忆上次输入的字符与选项，并全选方便直接回车复用或直接覆盖输入
         lastInput  := IniRead(Features.path, "ShutdownTimer", "LastInput", "")
@@ -191,7 +321,33 @@ class ShutdownTimer {
         SendMessage(0x00B1, 0, -1, ed.Hwnd)  ; EM_SETSEL 全选
     }
 
+    static RefreshStatusBar(sync := false) {
+        if !IsObject(this.txtStatus)
+            return
+        st := this.GetStatusDisplay(sync)
+        styleKey := (st.active ? "1:" : "0:") st.color
+        if (styleKey != this.lastStatusStyle) {
+            this.lastStatusStyle := styleKey
+            this.txtStatus.SetFont("s9.5 " (st.active ? "Bold" : "Norm") " c" st.color, "Microsoft YaHei")
+        }
+        if (this.txtStatus.Value != st.text)
+            this.txtStatus.Value := st.text
+
+        if IsObject(this.statusTimer) {
+            SetTimer this.statusTimer, 0
+            this.statusTimer := ""
+        }
+        if st.hasCountdown {
+            this.statusTimer := () => this.RefreshStatusBar(false)
+            SetTimer this.statusTimer, -(1000 - A_MSec)
+        }
+    }
+
     static Close(*) {
+        if IsObject(this.statusTimer) {
+            SetTimer this.statusTimer, 0
+            this.statusTimer := ""
+        }
         if !IsObject(this.gui)
             return
         if IsObject(this.edInput) {
@@ -200,14 +356,16 @@ class ShutdownTimer {
                 this.SaveInputPrefs(raw, this.GetActionFlag(), this.BareAsHour())
         }
         try this.gui.Destroy()
-        this.gui        := ""
-        this.edInput    := ""
-        this.rbDuration := ""
-        this.rbAtTime   := ""
-        this.rbShut     := ""
-        this.rbReboot   := ""
-        this.txtPrev    := ""
-        this.txtCmd     := ""
+        this.gui             := ""
+        this.txtStatus       := ""
+        this.lastStatusStyle := ""
+        this.edInput         := ""
+        this.rbDuration      := ""
+        this.rbAtTime        := ""
+        this.rbShut          := ""
+        this.rbReboot        := ""
+        this.txtPrev         := ""
+        this.txtCmd          := ""
     }
 
     static GetActionFlag() {
@@ -272,22 +430,25 @@ class ShutdownTimer {
 
         code := this.RunShutdown(flag " -t " secs)
         if (code = 1190) {
-            ans := MsgBox("当前已有已计划的关机/重启任务，是否取消旧任务并覆盖为新的定时？"
-                        , "覆盖已有定时", "YesNo Icon? Owner" this.gui.Hwnd)
-            if (ans != "Yes") {
-                sysMode := this.QuerySystemShutdownMode()
-                if (sysMode = "-s" || sysMode = "-r")
-                    Indicator.ShutdownAction := sysMode
-                Indicator.SetStatus("shutdown", true)
+            cur := this.GetStatusDisplay(true)
+            this.RefreshStatusBar(false)
+            prompt := cur.active
+                ? cur.text "`n`n是否取消旧任务并覆盖为新的定时？"
+                : "当前已有已计划的关机/重启任务，是否取消旧任务并覆盖为新的定时？"
+            ans := MsgBox(prompt, "覆盖已有定时", "YesNo Icon? Owner" this.gui.Hwnd)
+            if (ans != "Yes")
                 return
-            }
             this.RunShutdown("-a")
             code := this.RunShutdown(flag " -t " secs)
         }
 
         if (code = 0) {
             target := FormatTime(parsed.targetTs, "yyyy-MM-dd HH:mm:ss")
-            this.MarkScheduled(secs, parsed.targetTs, true, flag)
+            sys := this.QuerySystemShutdownInfo()
+            recId := (!sys.err && sys.active && sys.action = flag
+                      && (sys.createdTs = "" || Abs(DateDiff(A_Now, sys.createdTs, "Seconds")) <= 10))
+                   ? sys.recordId : ""
+            this.MarkScheduled(secs, parsed.targetTs, true, flag, recId, A_Now)
             ShowTip(Indicator.BadgeEmoji("shutdown") " 已设定" act ": " this.FormatDuration(secs) "后 (" target ")"
                   , 3000, Indicator.BadgeColor("shutdown"))
             this.Close()
@@ -300,9 +461,11 @@ class ShutdownTimer {
         code := this.RunShutdown("-a")
         if (code = 0) {
             this.ClearScheduled()
+            this.RefreshStatusBar(false)
             ShowTip("已取消定时关机 / 重启任务", 2000, "94A3B8")
         } else if (code = 1116) {
             this.ClearScheduled()
+            this.RefreshStatusBar(false)
             ShowTip("当前没有进行中的定时关机任务", 1800, "94A3B8")
         } else {
             ShowTip("取消失败 (退出码 " code ")", 2000, "FF4D4F")
@@ -318,14 +481,23 @@ class ShutdownTimer {
         return RunWait(exe " " args, , "Hide")
     }
 
-    static MarkScheduled(secs, targetTs := "", persist := true, flag := "-s") {
+    static MarkScheduled(secs, targetTs := "", persist := true, flag := "-s", recordId := "", createdTs := "") {
         if IsObject(this.clearTimer) {
             SetTimer this.clearTimer, 0
             this.clearTimer := ""
         }
-        Indicator.ShutdownAction := (flag = "-r") ? "-r" : "-s"
+        actFlag := (flag = "-r") ? "-r" : "-s"
+        this.scheduled := {
+            active:    true,
+            action:    actFlag,
+            targetTs:  targetTs,
+            createdTs: createdTs,
+            recordId:  recordId,
+            source:    "ye"
+        }
+        Indicator.ShutdownAction := actFlag
         if (persist && targetTs != "")
-            this.SavePersistedTask(targetTs, Indicator.ShutdownAction)
+            this.SavePersistedTask(targetTs, actFlag, recordId)
         ; 若原本已是 true 但关机/重启类型切换了，也主动重绘以即时切换红/黄点
         wasOn := Indicator.Status.Get("shutdown", false)
         Indicator.SetStatus("shutdown", true)
@@ -343,6 +515,7 @@ class ShutdownTimer {
             SetTimer this.clearTimer, 0
             this.clearTimer := ""
         }
+        this.scheduled := ""
         this.ClearPersistedTask()
         Indicator.SetStatus("shutdown", false)
     }
