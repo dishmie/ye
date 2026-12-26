@@ -32,6 +32,7 @@ class Palette {
     static commands     := []
     static disabledOnly := false
     static lastQuery := ""
+    static renderedQuery := ""
     static offsetTimer := () => Palette.TickOffset()
 
     ; 物理像素布局缓存 (每次 Open 按当前 DPI 计算)
@@ -647,7 +648,7 @@ class Palette {
             if this.IsSwitchHit(hit, px) || this.IsLayoutHit(hit, px) || this.IsVisHit(hit, px) || this.IsSizeBtnHit(hit, px)
                 return 0
             this.selIdx := hit
-            SetTimer () => this.RunSelected(), -1
+            SetTimer () => this.RunSelected(true), -1
             return 0
         }
     }
@@ -703,8 +704,11 @@ class Palette {
 
     ; 时间更新只替换首行，避免每秒把用户选中的命令重置到第一行。
     static TickOffset() {
+        Critical
         if !IsObject(this.gui) || !this.items.Length
             return
+        if !(this.renderedQuery == Trim(this.edSearch.Value))
+            return this.Refresh()
         liveTime := this.items[1].HasOwnProp("liveTime")
         if liveTime {
             res := this.EvalInlineTools(this.items[1].liveTime)
@@ -722,6 +726,9 @@ class Palette {
     }
 
     static Refresh(repaint := true) {
+        ; 同一个 Change 回调执行期间，AHK 可能丢弃后续 Change 事件。
+        ; 从读取输入到更新列表保持不可中断，让快速连打的输入排队处理。
+        Critical
         if !IsObject(this.edSearch)
             return
         raw  := Trim(this.edSearch.Value)
@@ -756,6 +763,7 @@ class Palette {
             }
         }
 
+        this.renderedQuery := raw
         this.items     := list
         this.selIdx    := (list.Length > 0) ? 1 : 0
         this.hoverIdx  := 0
@@ -804,7 +812,13 @@ class Palette {
             ShowTip("布局操作失败：" e.Message, 2200, "FF4D4F")
     }
 
-    static RunSelected() {
+    static RunSelected(fromDoubleClick := false) {
+        ; 快速输入后立即回车时，最后一次 Change 可能仍在排队。
+        if IsObject(this.edSearch) && !(this.renderedQuery == Trim(this.edSearch.Value)) {
+            this.Refresh()
+            if fromDoubleClick  ; 列表已变，不能把双击转给新的首行。
+                return
+        }
         if (this.items.Length = 0)
             return
         idx := this.selIdx
@@ -846,7 +860,7 @@ class Palette {
     ; ==========================================================================
     ; 行内工具引擎: 计算器 / 时间戳 / Base64 / URL 编解码
     ; ==========================================================================
-    static EvalInlineTools(raw) {
+    static EvalInlineTools(raw, now := A_Now) {
         if (raw = "")
             return []
 
@@ -865,18 +879,10 @@ class Palette {
             return this.ToolUrl(arg, isDec, m[2] = "")
         }
 
-        lowRaw := StrLower(raw)
-        if lowRaw = "date"
-            return this.ApplyTimeOffset("0d", A_Now, "date", raw, "")
-        if lowRaw = "time"
-            return this.ApplyTimeOffset("0s", A_Now, "time", raw, "")
-        if lowRaw = "now"
-            return this.ApplyTimeOffset("0d 0s", A_Now, "datetime", raw, "")
-
         explicitCalc := SubStr(raw, 1, 1) = "="
         expr := explicitCalc ? Trim(SubStr(raw, 2)) : raw
         ; 日期/时间混合加减（支持相对当前时间、指定日期/时间基准、以及两时间求差）
-        dtRes := this.EvalDateTimeExpr(expr, A_Now, explicitCalc, raw)
+        dtRes := this.EvalDateTimeExpr(expr, now, explicitCalc, raw)
         if dtRes.Length
             return dtRes
         numericInput := RegExMatch(expr, "i)^(?:\d+(?:\.\d+)?|0x[0-9a-f]+)$")
@@ -942,9 +948,7 @@ class Palette {
             throw ValueError()
         year := index // 12
         month := Mod(index, 12) + 1
-        leap := Mod(year, 4) = 0 && (Mod(year, 100) != 0 || Mod(year, 400) = 0)
-        days := [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-        day := Min(Integer(SubStr(stamp, 7, 2)), days[month])
+        day := Min(Integer(SubStr(stamp, 7, 2)), this.DaysInMonth(year, month))
         return Format("{:04d}{:02d}{:02d}", year, month, day) SubStr(stamp, 9)
     }
 
@@ -963,12 +967,12 @@ class Palette {
         low := StrLower(s)
         if (low = "now")
             return { ts: now, kind: "datetime", isNow: true, label: FormatTime(now, "yyyy-MM-dd HH:mm:ss") }
-        if (low = "today" || low = "date")
-            return { ts: now, kind: "date", isNow: true, label: FormatTime(now, "yyyy/MM/dd") }
-        if (low = "time")
-            return { ts: now, kind: "time", isNow: true, label: FormatTime(now, "HH:mm:ss") }
-
         baseDate := (defaultDate != "") ? defaultDate : SubStr(now, 1, 8)
+        if (low = "today" || low = "date")
+            return { ts: SubStr(now, 1, 8) "000000", kind: "date", isNow: true, label: FormatTime(now, "yyyy/MM/dd") }
+        if (low = "time")
+            return { ts: baseDate SubStr(now, 9), kind: "time", isNow: true, label: FormatTime(now, "HH:mm:ss") }
+
         if RegExMatch(s, "^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$", &m) {
             y := Integer(m[1]), mo := Integer(m[2]), d := Integer(m[3])
             if (y < 1601 || y > 9999 || mo < 1 || mo > 12 || d < 1 || d > this.DaysInMonth(y, mo))
@@ -1042,10 +1046,11 @@ class Palette {
         while pos <= len {
             if !RegExMatch(s, tokRe, &part, pos) || !part.Len
                 return ""
-            ; 输入末尾刚敲了 +/- 还没输数字时，保持前序结果不闪烁
-            if (part[1] != "" && part[2] = "" && part[3] = "" && unit > 0 && pos + part.Len > len) {
-                pos += part.Len
-                break
+            ; 末尾单个符号保留预览，连续符号不能占用一个隐式单位。
+            if (part[2] = "" && part[3] = "") {
+                if (unit && pos + part.Len > len)
+                    break
+                return ""
             }
             if part[3] != "" {
                 nextUnit := units.Get(StrLower(part[3]), 0)
@@ -1060,42 +1065,34 @@ class Palette {
             } else {
                 return ""
             }
-            val := part[2] = "" ? 0.0 : Number(part[2])
+            ; Number() 对超长整数字符串会回绕，先用浮点数检查范围。
+            val := part[2] = "" ? 0.0 : Float(part[2])
             if part[1] != ""
                 sign := part[1] = "-" ? -1 : 1
-            if (part[3] != "" || part[2] != "") {
-                if (unit <= 4)
-                    hasDate := true
-                else
-                    hasTime := true
-            }
+            if (unit <= 4)
+                hasDate := true
+            else
+                hasTime := true
             if (unit <= 2) {
-                mVal := (unit = 1) ? (val * 12.0) : val
-                if (mVal > 120000)
+                delta := val * (unit = 1 ? 12 : 1)
+                if (delta > 120000)
                     throw ValueError()
-                wholeM := Floor(mVal)
-                fracM  := mVal - wholeM
-                months += sign * wholeM
-                if (fracM > 0) {
-                    extraSec := Round(fracM * 2592000)
-                    seconds += sign * extraSec
-                    if (Mod(extraSec, 86400) != 0)
-                        hasTime := true
-                }
+                months += sign * delta
             } else {
-                factor := factors[unit]
-                if (val > maxSpan / factor)
+                delta := val * factors[unit]
+                if (delta > maxSpan)
                     throw ValueError()
-                deltaSec := Round(val * factor)
-                if (Abs(seconds + sign * deltaSec) > maxSpan)
-                    throw ValueError()
-                seconds += sign * deltaSec
-                if (unit <= 4 && Mod(deltaSec, 86400) != 0)
-                    hasTime := true
+                seconds += sign * delta
             }
             pos += part.Len
         }
-        return { months: months, seconds: seconds, hasDate: hasDate, hasTime: hasTime }
+
+        ; 年月合计后取整月，剩余小数月按 30 天折算。所有片段合并后只舍入一次。
+        months := Round(months, 10)
+        whole := months < 0 ? Ceil(months) : Floor(months)
+        ; 先消除十进制小数相减在半秒边界的浮点误差（如 1.4s - 0.9s）。
+        seconds := Round(Round(seconds + (months - whole) * 2592000, 8))
+        return { months: whole, seconds: seconds, hasDate: hasDate, hasTime: hasTime || Mod(seconds, 86400) != 0 }
     }
 
     static FormatDiffDuration(absSec) {
@@ -1116,69 +1113,85 @@ class Palette {
         return out
     }
 
-    ; 统一入口: 支持
-    ;   1) 指定日期/时间 ± 混合偏移 (2026-12-25 16:30 + 1d 2h / 2026/12/25 - 1mo 3h / 16:30 + 1d 2h)
-    ;   2) 两个日期/时间求差       (2026-12-31 23:59:59 - 2026-12-25 16:30 / 18:30 - 09:15 / 2026-12-31 - now)
-    ;   3) 相对当前时间混合加减     (+1d 2h30m / 1d -30m / 1y 2mo 3d 4h 5m / 2h +1d)
+    static DateTimeError(detail := "请检查日期、时分秒和闰年") {
+        return [{icon: "🕒", color: "EF4444", title: "日期或时间无效", desc: detail, hotkey: "Time"}]
+    }
+
+    ; 两边共用同一套字面量。先解析信息更完整的一边，另一边沿用它的年份或日期。
+    static TimeDifference(left, right, now, liveKey) {
+        rightFirst := RegExMatch(right, "^\d{4}[-/]") || RegExMatch(left, "i)^(?:time|\d{1,2}:)")
+        first := this.ParseDateTimeLiteral(rightFirst ? right : left, now, true)
+        if !IsObject(first)
+            return this.DateTimeError()
+        second := this.ParseDateTimeLiteral(rightFirst ? left : right, now, true, SubStr(first.ts, 1, 8))
+        if !IsObject(second)
+            return this.DateTimeError()
+
+        diffSec := DateDiff(first.ts, second.ts, "Seconds") * (rightFirst ? -1 : 1)
+        absSec := Abs(diffSec)
+        title := (diffSec < 0 ? "-" : "") this.FormatDiffDuration(absSec)
+        if (absSec = 0)
+            desc := "时间相同   ·   回车复制"
+        else if (Mod(absSec, 86400) = 0)
+            desc := "共 " (absSec // 86400) " 天 (" (absSec // 3600) " 小时)   ·   回车复制"
+        else if (absSec >= 3600)
+            desc := "共 " this.FormatNumber(Round(absSec / 3600, 2)) " 小时 (" absSec " 秒)   ·   回车复制"
+        else
+            desc := "共 " this.FormatNumber(Round(absSec / 60, 2)) " 分钟 (" absSec " 秒)   ·   回车复制"
+        item := {
+            icon: "Δ", color: "7C3AED", hotkey: "Diff",
+            title: title, desc: desc, needPrev: false, run: this.MakeCopyAction(title, "已复制时间差")
+        }
+        if (first.isNow || second.isNow)
+            item.liveTime := liveKey
+        return [item]
+    }
+
     static EvalDateTimeExpr(expr, now := A_Now, explicitCalc := false, liveKey := "") {
+        static shortDate := "^\d{1,2}/\d{1,2}$"
+        static clock := "\d{1,2}:\d{1,2}(?::\d{1,2})?"
+        ; 同一个日期的分隔符必须一致，避免把 1000/2-3 当成日期。
+        static fullDate := "\d{4}(?:-\d{1,2}-\d{1,2}|/\d{1,2}/\d{1,2})"
+        static literal := "(?:" fullDate "(?:\s+" clock ")?|"
+            . "\d{1,2}[-/]\d{1,2}\s+" clock "|\d{1,2}/\d{1,2}|" clock "|now|today|date|time)"
         s := Trim(StrReplace(StrReplace(expr, "：", ":"), "／", "/"))
+        s := StrReplace(StrReplace(s, "＋", "+"), "－", "-")
         if (s = "")
             return []
         if (liveKey = "")
             liveKey := expr
 
-        baseStr := "", rest := "", allowShort := false
-        if RegExMatch(s, "^(\d{4}[-/]\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{1,2}(?::\d{1,2})?)\s*([+-].*)$", &m)
-            baseStr := m[1], rest := m[2]
-        else if RegExMatch(s, "^(\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{1,2}(?::\d{1,2})?)\s*([+-].*)$", &m)
-            baseStr := m[1], rest := m[2]
-        else if RegExMatch(s, "^(\d{4}[-/]\d{1,2}[-/]\d{1,2})\s*([+-].*)$", &m)
-            baseStr := m[1], rest := m[2]
-        else if RegExMatch(s, "^(\d{1,2}/\d{1,2})\s*([+-].*)$", &m)
-            baseStr := m[1], rest := m[2], allowShort := true
-        else if RegExMatch(s, "^(\d{1,2}:\d{1,2}(?::\d{1,2})?)\s*([+-].*)$", &m)
-            baseStr := m[1], rest := m[2]
-        else if RegExMatch(s, "i)^(now|today|date|time)\s*([+-].*)$", &m)
-            baseStr := m[1], rest := m[2]
-
-        if (baseStr != "") {
-            base := this.ParseDateTimeLiteral(baseStr, now, allowShort)
-            if IsObject(base) {
-                ; 1) 两个日期/时间相减求差 (explicit '=' 模式下保留纯数字算式优先)
-                if (!explicitCalc && SubStr(rest, 1, 1) = "-") {
-                    rhs := this.ParseDateTimeLiteral(SubStr(rest, 2), now, false, SubStr(base.ts, 1, 8))
-                    if IsObject(rhs) {
-                        diffSec := DateDiff(base.ts, rhs.ts, "Seconds")
-                        absSec  := Abs(diffSec)
-                        signStr := (diffSec < 0) ? "-" : ""
-                        title   := signStr this.FormatDiffDuration(absSec)
-                        if (absSec = 0)
-                            desc := "时间相同   ·   回车复制"
-                        else if (Mod(absSec, 86400) = 0)
-                            desc := "共 " (absSec // 86400) " 天 (" (absSec // 3600) " 小时)   ·   回车复制"
-                        else if (absSec >= 3600)
-                            desc := "共 " this.FormatNumber(Round(absSec / 3600, 2)) " 小时 (" absSec " 秒)   ·   回车复制"
-                        else
-                            desc := "共 " this.FormatNumber(Round(absSec / 60, 2)) " 分钟 (" absSec " 秒)   ·   回车复制"
-                        item := {
-                            icon: "Δ", color: "7C3AED", hotkey: "Diff",
-                            title: title, desc: desc,
-                            needPrev: false, run: this.MakeCopyAction(title, "已复制时间差")
-                        }
-                        if (base.isNow || rhs.isNow)
-                            item.liveTime := liveKey
-                        return [item]
-                    }
-                }
-                ; 2) 指定基准日期/时间 ± 混合偏移
-                res := this.ApplyTimeOffset(rest, base.ts, base.kind, base.isNow ? liveKey : "", base.isNow ? "" : base.label)
-                if res.Length
-                    return res
+        ; 纯数字算式可用 = 强制按数学计算。两个普通分数相减仍然是算术。
+        if RegExMatch(s, "[()*^%]") || (explicitCalc && !RegExMatch(s, "i)[:a-z]"))
+            return []
+        if RegExMatch(s, "i)^(" literal ")(?:\s*([+-])\s*(.*))?$", &parts) {
+            left := parts[1], op := parts[2], right := parts[3]
+            if (op != "" && RegExMatch(right, "i)^" literal "$")) {
+                if RegExMatch(left, shortDate) && RegExMatch(right, shortDate)
+                    return []
+                if (op = "+")
+                    return this.DateTimeError("两个日期或时刻只能相减，加法请使用 +1d、+2h 等偏移量")
+                return this.TimeDifference(left, right, now, liveKey)
             }
+
+            ; 分数、常数和十六进制等普通算式仍交给计算器。
+            if (op = "" && RegExMatch(left, shortDate))
+                || (RegExMatch(left, "^[\d/-]+$") && RegExMatch(right, "i)^(?:pi|e|0x)"))
+                return []
+            if (op != "" && RegExMatch(left, shortDate) && !RegExMatch(right, "i)^(?:\d+(?:\.\d+)?)?\s*[ywdhms]"))
+                return []
+            base := this.ParseDateTimeLiteral(left, now, true)
+            if !IsObject(base)
+                return this.DateTimeError()
+            key := base.isNow || !RegExMatch(left, "^\d{4}[-/]") ? liveKey : ""
+            label := base.isNow ? "" : base.label
+            offset := op = "" ? (base.kind = "date" ? "0d" : "0s") : op right
+            res := this.ApplyTimeOffset(offset, base.ts, base.kind, key, label)
+            return res.Length ? res : this.DateTimeError("请在偏移量中指定单位，例如 +1d 2h30m")
         }
 
-        ; 3) 相对当前时间的日期/时间混合加减 (首段必须含有效单位)
-        if RegExMatch(s, "i)^[+-]?\s*(?:\d+(?:\.\d+)?)?\s*(?:years?|yrs?|months?|mos?|weeks?|wks?|days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[ywdhms])")
+        ; 相对当前时间的混合加减，首段必须有单位。
+        if RegExMatch(s, "i)^[+-]?\s*(?:\d+(?:\.\d+)?)?\s*[ywdhms]")
             return this.TimeOffset(s, now, liveKey)
         return []
     }
@@ -1198,17 +1211,11 @@ class Palette {
                 throw ValueError()
             target := DateAdd(base, parsed.seconds, "Seconds")
 
-            ; 决定展示模式: 纯日期 / 纯时间 / 日期时间混合
-            ; 相对当前时间带日期单位但省略时分秒时 (如 3d)，默认按 +0h 计算，展示完整日期时间。
-            if (baseKind = "datetime") {
-                mode := "datetime"
-            } else if (baseKind = "date") {
+            ; 相对偏移带日期单位时保留当前时分秒，显式纯日期则从零点起算。
+            if (baseKind = "date")
                 mode := parsed.hasTime ? "datetime" : "date"
-            } else if (baseKind = "time") {
-                mode := parsed.hasDate ? "datetime" : "time"
-            } else {
-                mode := parsed.hasDate ? "datetime" : "time"
-            }
+            else
+                mode := (baseKind = "datetime" || parsed.hasDate) ? "datetime" : "time"
 
             if (mode = "date") {
                 day := FormatTime(target, "yyyy/MM/dd")
@@ -1229,7 +1236,8 @@ class Palette {
                 full := FormatTime(target, "yyyy-MM-dd HH:mm:ss")
                 desc := (baseLabel != "")
                     ? ("基准 " baseLabel "   ·   回车复制日期时间")
-                    : (target = baseNow ? "当前日期时间（回车复制）" : "当前 " FormatTime(baseNow, "yyyy-MM-dd HH:mm:ss") "   ·   回车复制日期时间")
+                    : (baseKind = "date" ? "基准 " FormatTime(baseNow, "yyyy-MM-dd HH:mm:ss") "   ·   回车复制日期时间"
+                        : target = baseNow ? "当前日期时间（回车复制）" : "当前 " FormatTime(baseNow, "yyyy-MM-dd HH:mm:ss") "   ·   回车复制日期时间")
                 item := {
                     icon: "📅", color: "2563EB", hotkey: "DateTime",
                     title: full, desc: desc,
@@ -1262,9 +1270,10 @@ class Palette {
 
     ; --- 时间戳工具 ---
     static ToolTimestamp(arg) {
-        tzOff := DateDiff(A_Now, A_NowUTC, "Seconds")
+        utcNow := A_NowUTC
+        tzOff := Round(DateDiff(A_Now, utcNow, "Seconds") / 60) * 60
         if (arg = "") {
-            sec := DateDiff(A_NowUTC, "19700101000000", "Seconds")
+            sec := DateDiff(utcNow, "19700101000000", "Seconds")
             ms  := sec * 1000 + A_MSec
             nowStr := FormatTime(A_Now, "yyyy-MM-dd HH:mm:ss")
             return [
@@ -1277,25 +1286,29 @@ class Palette {
         if RegExMatch(arg, "^-?\d{9,13}$") {
             num := Integer(arg)
             isMs := (StrLen(LTrim(arg, "-")) >= 12)
-            sec  := isMs ? (num // 1000) : num
-            msRem := isMs ? Mod(Abs(num), 1000) : 0
+            sec  := isMs ? Floor(num / 1000) : num
+            msRem := isMs ? num - sec * 1000 : 0
             localTs := DateAdd("19700101000000", sec + tzOff, "Seconds")
             utcTs   := DateAdd("19700101000000", sec, "Seconds")
-            localStr := FormatTime(localTs, "yyyy-MM-dd HH:mm:ss") (isMs ? Format(".{:03d}", msRem) : "")
-            utcStr   := FormatTime(utcTs,   "yyyy-MM-dd HH:mm:ss") " UTC"
+            if (localTs = "" || utcTs = "")
+                return this.DateTimeError("时间戳超出支持范围")
+            suffix := isMs ? Format(".{:03d}", msRem) : ""
+            localStr := FormatTime(localTs, "yyyy-MM-dd HH:mm:ss") suffix
+            utcStr   := FormatTime(utcTs,   "yyyy-MM-dd HH:mm:ss") suffix " UTC"
             return [
                 { icon: "📅", color: "0D9488", title: localStr, desc: "本地时间 (回车复制)", hotkey: "Local", needPrev: false, run: this.MakeCopyAction(localStr, "已复制本地时间") },
                 { icon: "🌐", color: "2563EB", title: utcStr,   desc: "UTC 时间 (回车复制)", hotkey: "UTC",   needPrev: false, run: this.MakeCopyAction(utcStr, "已复制 UTC 时间") }
             ]
         }
 
-        norm := StrReplace(arg, "/", "-")
-        if RegExMatch(norm, "^(\d{4})-(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2})(?::(\d{1,2}))?(?::(\d{1,2}))?)?$", &m) {
-            hh := m[4] != "" ? Integer(m[4]) : 0
-            mi := m[5] != "" ? Integer(m[5]) : 0
-            ss := m[6] != "" ? Integer(m[6]) : 0
-            ts := Format("{:04d}{:02d}{:02d}{:02d}{:02d}{:02d}", Integer(m[1]), Integer(m[2]), Integer(m[3]), hh, mi, ss)
-            sec := DateDiff(ts, "19700101000000", "Seconds") - tzOff
+        norm := StrReplace(StrReplace(arg, "／", "/"), "：", ":")
+        if RegExMatch(norm, "^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s+\d{1,2}(?::\d{1,2}){0,2})?$") {
+            if RegExMatch(norm, "\s+\d{1,2}$")
+                norm .= ":00"
+            parsed := this.ParseDateTimeLiteral(norm)
+            if !IsObject(parsed)
+                return this.DateTimeError()
+            sec := DateDiff(parsed.ts, "19700101000000", "Seconds") - tzOff
             ms  := sec * 1000
             return [
                 { icon: "🕒", color: "2563EB", title: String(sec), desc: "Unix 秒级时间戳 (回车复制)", hotkey: "10位", needPrev: false, run: this.MakeCopyAction(String(sec), "已复制时间戳") },
