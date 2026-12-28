@@ -1,0 +1,169 @@
+; 只允许本机明确绑定的 XPipe 连接。布局标题不能作为命令或连接名执行。
+class XPipe {
+    static IsSSH(title) => RegExMatch(title, "^[\w.][\w.-]*@[\w.-]+$")
+
+    static ValidName(name) {
+        ; 不接受 CLI 选项、通配符、引号或 Windows Terminal 的命令分隔符。
+        return RegExMatch(name, "^[\p{L}\p{N}_][\p{L}\p{N} _./(),，@+-]*$")
+    }
+
+    static Titles(e) {
+        titles := []
+        if e.exe = "WindowsTerminal.exe" {
+            for tab in e.tabs
+                if this.IsSSH(tab.title)
+                    titles.Push(tab.title)
+            if !titles.Length && this.IsSSH(e.title)
+                titles.Push(e.title)
+        }
+        return titles
+    }
+
+    static Missing(titles, w) {
+        ; 每个已打开的标签只能抵扣一次。两个 A 不能抵扣一个 A 和一个 B。
+        counts := Map()
+        counts.CaseSense := false
+        if w {
+            for tab in w.tabs
+                counts[tab.title] := counts.Get(tab.title, 0) + 1
+            if !w.tabs.Length
+                counts[w.title] := 1
+        }
+        missing := []
+        for title in titles {
+            if counts.Get(title, 0)
+                counts[title] -= 1
+            else
+                missing.Push(title)
+        }
+        return missing
+    }
+
+    static Target(e, titles, current, avail) {
+        ; 原窗口优先。重开后若活动主机缺失，也能从其它保存的标签认出窗口。
+        if current && current.instance = e.instance
+            return current
+        best := current
+        fewest := this.Missing(titles, current).Length
+        for w in avail {
+            if !fewest
+                break
+            if w.used || w.exe != e.exe || w.cls != e.cls
+                continue
+            n := this.Missing(titles, w).Length
+            if n < fewest {
+                best := w
+                fewest := n
+            }
+        }
+        return best
+    }
+
+    static Complete(entries, avail, matches, path) {
+        opened := 0, unbound := 0, failure := ""
+        for i, e in entries {
+            titles := this.Titles(e)
+            if !titles.Length
+                continue
+            current := matches.Get(i, "")
+            w := this.Target(e, titles, current, avail)
+            if w && w != current {
+                if current
+                    current.used := false
+                w.used := true
+                matches[i] := w
+            }
+            jobs := []
+            for title in this.Missing(titles, w) {
+                name := IniRead(path, "XPipe", title, "")
+                if this.ValidName(name)
+                    jobs.Push({title: title, name: name})
+                else
+                    unbound++
+            }
+            if !jobs.Length
+                continue
+            try fresh := this.Launch(w, jobs)
+            catch as err {
+                failure := "，SSH 补齐失败：" err.Message
+                continue
+            }
+            fresh.used := true
+            matches[i] := fresh
+            opened += jobs.Length
+        }
+        return (opened ? "，已启动 " opened " 个 SSH 标签" : "")
+             . (unbound ? "，" unbound " 个 SSH 标签未绑定" : "")
+             . failure
+    }
+
+    static Command(wt, cli, existing, jobs) {
+        cmd := '"' wt '" -w ' (existing ? "0" : "new")
+        for index, job in jobs {
+            if !this.IsSSH(job.title) || !this.ValidName(job.name)
+                throw Error("SSH 绑定格式无效")
+            cmd .= " " (index > 1 ? "; " : "") 'new-tab --suppressApplicationTitle --title "' job.title '" '
+                . '"' cli '" launch "' job.name '"'
+        }
+        return cmd
+    }
+
+    ; Scoop 的 current 目录是联接，WinGetProcessPath 可能返回带版本号的实际路径。
+    static RealPath(path) {
+        file := FileOpen(path, "r")
+        buf := Buffer(65536)
+        n := DllCall("GetFinalPathNameByHandleW", "Ptr", file.Handle, "Ptr", buf, "UInt", buf.Size // 2, "UInt", 0, "UInt")
+        if !n || n >= buf.Size // 2
+            throw Error("无法确认终端路径")
+        return StrGet(buf, n)
+    }
+
+    static Launch(w, jobs) {
+        cli := Config.Paths.xpipe
+        wt := Config.Paths.wt
+        if !FileExist(cli) || !FileExist(wt)
+            throw Error("请检查 config.ahk 中的 xpipe 和 wt 路径")
+        ; xpipe launch 会按需启动守护进程。冷启动时先启动一次，避免多个标签并发启动。
+        if !ProcessExist("xpiped.exe") {
+            Run('"' cli '" daemon start', , "Hide")
+            if !ProcessWait("xpiped.exe", 8)
+                throw Error("XPipe 启动超时")
+        }
+        before := Map()
+        for hwnd in WinGetList("ahk_exe WindowsTerminal.exe")
+            before[hwnd] := true
+        expected := []
+        if w {
+            ; -w 0 指向最近激活的终端，只通过配置的 wt.exe 启动。
+            SplitPath(WinGetProcessPath(w.hwnd), , &folder)
+            if (this.RealPath(folder "\wt.exe") != this.RealPath(wt) || WinGetPID(w.hwnd) ":" w.hwnd != w.instance)
+                throw Error("目标终端与配置的 wt.exe 不匹配")
+            if !w.tabs.Length
+                throw Error("未能读取现有标签，请展开终端后重试")
+            for tab in w.tabs
+                if this.IsSSH(tab.title)
+                    expected.Push(tab.title)
+            WinActivate(w.hwnd)
+            if !WinWaitActive(w.hwnd, , 1)
+                throw Error("无法激活目标终端")
+        }
+        for job in jobs
+            expected.Push(job.title)
+        Run(this.Command(wt, cli, !!w, jobs))
+        ; 等待标签创建后再归位和切回保存项。登录及交互式认证由 XPipe 处理。
+        deadline := A_TickCount + 6000
+        loop {
+            Sleep 100
+            for hwnd in (w ? [w.hwnd] : WinGetList("ahk_exe WindowsTerminal.exe")) {
+                if !w && before.Has(hwnd)
+                    continue
+                try {
+                    fresh := Layout.WindowInfo(hwnd)
+                    if !this.Missing(expected, fresh).Length
+                        return fresh
+                }
+            }
+        } until A_TickCount >= deadline
+        throw Error("未检测到新标签，请查看终端")
+    }
+}

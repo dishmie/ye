@@ -15,6 +15,7 @@
 ;   大写+j/k/g/gg 或 ↑/↓ 或 Ctrl+J/K 或滚轮   上下选行 (中文输入法组合态自动放行)
 ;   大写+h/l/0/4                              移动搜索框光标
 ;   Enter / 双击行                            执行命令或复制结果
+;   大写+Alt+Enter                            用当前桌面覆盖输入名称的布局
 ;   单击行右侧开关                           启用 / 禁用该功能与热键
 ;   Esc / 失焦                                关闭
 ; ==============================================================================
@@ -75,6 +76,10 @@ class Palette {
         if Config.Modules.Get("Layout", false) {
             loop 12
                 Hotkey "F" A_Index, (key) => this.QuickLayout(StrLower(key))
+            ; Alt 先按时系统仍能看到 Alt。大写键先按时由普通回车分支读取 Nav.altHeld。
+            HotIf (*) => Nav.HasAltChord() && Palette.IsNavReady()
+            for key in ["!Enter", "!NumpadEnter"]
+                Hotkey key, (*) => this.OnEnter()
         }
         HotIf()
     }
@@ -795,20 +800,24 @@ class Palette {
     static OnEnter() {
         if Nav.capsDown && Config.Modules.Get("Layout", false) {
             Nav.capsUsed := true
-            this.QuickLayout(this.edSearch.Value)
+            this.QuickLayout(this.edSearch.Value, Nav.HasAltChord())
         } else
             this.RunSelected()
     }
 
-    static QuickLayout(name) {
+    static QuickLayout(name, overwrite := false) {
         name := Trim(name)
         if name = "" || InStr(name, "]") || InStr(name, "[") {
             ShowTip("请输入不含方括号的布局名称", 1600, "FF4D4F")
             return
         }
         this.Close()
-        try Layout.RestoreOrSave(name)
-        catch as e
+        try {
+            if overwrite
+                Layout.Save(name, , true)
+            else
+                Layout.RestoreOrSave(name)
+        } catch as e
             ShowTip("布局操作失败：" e.Message, 2200, "FF4D4F")
     }
 

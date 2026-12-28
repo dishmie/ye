@@ -5,7 +5,7 @@
 ;   1. 布局快照 (存放在项目目录 layouts.ini, 按显示器工作区相对比例存储):
 ;      - 自动过滤隐藏/系统/DWM Cloaked/自身工具窗口, 只抓真实应用窗口
 ;      - 记录每个窗口的: 进程名、类名、所在屏序号、相对坐标宽高、最大化、置顶、透明度
-;      - 支持同名进程多窗口 (如两个 VS Code / 两个浏览器) 按顺序分别归位
+;      - 终端按窗口实例、稳定标题归位，其它同名进程多窗口按顺序归位
 ;      - 切换 Life / Work 模式时, 若存在同名布局且开启 autoOnModeSwitch 自动联动还原
 ;   2. 当前窗口快速分屏 (带 DWM 不可见边框补偿, 左右拼接严丝合缝):
 ;      - 左半屏 / 右半屏 / 居中大窗 (76%×84%) / 最大化切换 / 移到下一块显示器
@@ -36,6 +36,8 @@ class Layout {
     )
 
     static restoreOnSwitch := false
+    static reconnectSSH := false
+    static openMissingApps := Config.Layout.openMissingApps
     static minimizeOthers := Config.Layout.minimizeOthersOnSwitch
 
     static Start() {
@@ -43,6 +45,15 @@ class Layout {
         ; 大写键先按时 Alt 被 Nav 拦截，反过来时系统仍能看到 Alt。
         for key in ["o", "!o"]
             Features.Bind("Layout.Manager", key, (*) => this.OpenFromChord(), (*) => Nav.HasAltChord())
+
+        ; 两个面板共用覆盖键，兼容 Alt 被 Nav 拦截和 Alt 先按两种顺序。
+        HotIf (*) => Nav.HasAltChord() && ((IsObject(this.gui) && WinActive(this.gui.Hwnd))
+            || (IsObject(Palette.gui) && WinActive(Palette.gui.Hwnd)))
+        loop 12 {
+            saveSlot := ObjBindMethod(this, "OverwriteSlot", "f" A_Index)
+            Hotkey "F" A_Index, saveSlot
+            Hotkey "!F" A_Index, saveSlot
+        }
 
         HotIf (*) => !Nav.capsDown && IsObject(this.lbNames) && WinActive(this.gui.Hwnd)
             && DllCall("GetFocus", "Ptr") = this.lbNames.Hwnd
@@ -63,14 +74,12 @@ class Layout {
         Hotkey "r", (*) => this.BeginRename()
         Hotkey "x", (*) => this.ConfirmDelete(this.SelectedName())
 
-        HotIf (*) => Nav.capsDown && IsObject(this.gui) && WinActive(this.gui.Hwnd)
-            && !SendMessage(0x1018, 0, 0, this.lbNames.Hwnd) && !Palette.IsImeComposing(this.search)
-        for key in ["Enter", "NumpadEnter"]
+        HotIf (*) => Nav.capsDown && this.ManagerReady()
+        for key in ["Enter", "NumpadEnter", "!Enter", "!NumpadEnter"]
             Hotkey key, (*) => this.OverwriteSelected()
 
         ; 搜索和预览时也可直接切换，原地改名和输入法选词时放行。
-        HotIf (*) => !Nav.capsDown && IsObject(this.gui) && WinActive(this.gui.Hwnd)
-            && !SendMessage(0x1018, 0, 0, this.lbNames.Hwnd) && !Palette.IsImeComposing(this.search)
+        HotIf (*) => !Nav.capsDown && this.ManagerReady()
         loop 12
             Hotkey "F" A_Index, (key) => this.QuickLayout(StrLower(key))
 
@@ -85,6 +94,8 @@ class Layout {
 
         this.minimizeOthers := IniRead(Features.path, "Layout", "MinimizeOthers", Config.Layout.minimizeOthersOnSwitch) = 1
         this.restoreOnSwitch := IniRead(Features.path, "Layout", "RestoreOnSwitch", Config.Layout.autoOnModeSwitch) = 1
+        this.reconnectSSH := IniRead(Features.path, "Layout", "ReconnectSSH", 0) = 1
+        this.openMissingApps := IniRead(Features.path, "Layout", "OpenMissingApps", Config.Layout.openMissingApps) = 1
     }
 
     static SetMinimizeOthers(value) {
@@ -148,7 +159,8 @@ class Layout {
             line := IniRead(this.iniPath, name, "w" A_Index, "")
             if (line = "")
                 continue
-            p := StrSplit(line, "|")
+            ; 旧快照只有 10 项。终端标题放在最后，允许标题本身含有 |。
+            p := StrSplit(line, "|", , 12)
             if (p.Length < 10)
                 continue
             entries.Push({
@@ -161,10 +173,57 @@ class Layout {
                 rh:      Number(p[7]),
                 minmax:  Integer(p[8]),
                 topmost: Integer(p[9]),
-                alpha:   Integer(p[10])
+                alpha:   Integer(p[10]),
+                program: IniRead(this.iniPath, name, "app" A_Index, ""),
+                instance: p.Length >= 11 ? p[11] : "",
+                title:    p.Length >= 12 ? p[12] : "",
+                tabs:     p[1] = "WindowsTerminal.exe" ? this.ReadTabs(name, A_Index) : []
             })
         }
         return entries
+    }
+
+    static ReadTabs(name, index) {
+        tabs := []
+        loop {
+            line := IniRead(this.iniPath, name, "tab" index "_" A_Index, "")
+            if line = ""
+                break
+            parts := StrSplit(line, "|", , 3)
+            if parts.Length = 3
+                tabs.Push({selected: parts[1] = "1", id: parts[2], title: parts[3]})
+        }
+        return tabs
+    }
+
+    static TerminalTitle(title) {
+        title := Trim(RegExReplace(title, "[\r\n]+", " "))
+        title := RegExReplace(title, "i)^(?:管理员|Administrator)[:：]\s*", "")
+        title := RegExReplace(title, "i)\s+\[menu-\d+\]$", "")
+        ; SSH 提示符的当前目录会变，保留用户和主机。
+        if RegExMatch(title, "^([\w.-]+@[\w.-]+):[~/]", &ssh)
+            return ssh[1]
+        return title
+    }
+
+    static WindowInfo(hwnd, readTabs := true) {
+        w := {hwnd: hwnd, exe: WinGetProcessName(hwnd), cls: WinGetClass(hwnd), instance: "", title: "", tabs: []}
+        if w.exe = "WindowsTerminal.exe" || w.cls = "ConsoleWindowClass" {
+            w.instance := WinGetPID(hwnd) ":" hwnd
+            w.title := this.TerminalTitle(WinGetTitle(hwnd))
+        }
+        ; UIA 不可用时仍能保存和恢复窗口。
+        if readTabs && w.exe = "WindowsTerminal.exe" {
+            try {
+                w.tabs := TerminalTabs.Read(hwnd)
+                for tab in w.tabs {
+                    tab.title := this.TerminalTitle(tab.title)
+                    if tab.selected && tab.title != ""
+                        w.title := tab.title
+                }
+            }
+        }
+        return w
     }
 
     static CaptureVisibleWindows() {
@@ -186,25 +245,20 @@ class Layout {
                 waW := Max(1, waR - waL)
                 waH := Max(1, waB - waT)
 
-                exe     := WinGetProcessName(hwnd)
-                cls     := WinGetClass(hwnd)
+                w := this.WindowInfo(hwnd)
                 topmost := (WinGetExStyle(hwnd) & 0x8) ? 1 : 0
                 tr      := WinGetTransparent(hwnd)
                 alpha   := (tr = "") ? 255 : Integer(tr)
 
-                wins.Push({
-                    hwnd:    hwnd,
-                    exe:     exe,
-                    cls:     cls,
-                    mon:     mon,
-                    rx:      Round((wx - waL) / waW, 4),
-                    ry:      Round((wy - waT) / waH, 4),
-                    rw:      Round(ww / waW, 4),
-                    rh:      Round(wh / waH, 4),
-                    minmax:  mm,
-                    topmost: topmost,
-                    alpha:   alpha
-                })
+                w.mon := mon
+                w.rx := Round((wx - waL) / waW, 4)
+                w.ry := Round((wy - waT) / waH, 4)
+                w.rw := Round(ww / waW, 4)
+                w.rh := Round(wh / waH, 4)
+                w.minmax := mm
+                w.topmost := topmost
+                w.alpha := alpha
+                wins.Push(w)
             }
         }
         return wins
@@ -299,7 +353,14 @@ class Layout {
         section := "count=" wins.Length
         for i, w in wins {
             val := w.exe "|" w.cls "|" w.mon "|" w.rx "|" w.ry "|" w.rw "|" w.rh "|" w.minmax "|" w.topmost "|" w.alpha
+            if w.instance != ""
+                val .= "|" w.instance "|" w.title
             section .= "`nw" i "=" val
+            program := LayoutApps.SavedPath(w)
+            if program != ""
+                section .= "`napp" i "=" program
+            for j, tab in w.tabs
+                section .= "`ntab" i "_" j "=" tab.selected "|" tab.id "|" tab.title
         }
         IniWrite(section, this.iniPath, name)
         ShowTip("已保存布局 [" name "] (" wins.Length " 个窗口)", 2000, "39C5BB")
@@ -317,6 +378,16 @@ class Layout {
     }
 
     static Restore(name, minimizeOthers := false) {
+        ; 等待终端创建时热键仍可触发，不要重复发起连接。
+        static busy := false
+        if busy
+            return 0
+        busy := true
+        try return this.ApplyLayout(name, minimizeOthers)
+        finally busy := false
+    }
+
+    static ApplyLayout(name, minimizeOthers) {
         SetWinDelay(-1)
         entries := this.ReadEntries(name)
         if !entries.Length && !(IniRead(this.iniPath, name, "count", "") == "0") {
@@ -324,30 +395,42 @@ class Layout {
             return 0
         }
 
+        readTabs := false
+        for e in entries
+            if e.exe = "WindowsTerminal.exe" && e.title != ""
+                readTabs := true
         selfPid := DllCall("kernel32\GetCurrentProcessId", "UInt")
         avail := []
         for hwnd in WinGetList() {
             if !this.IsUserWindow(hwnd, selfPid)
                 continue
-            try avail.Push({
-                hwnd: hwnd,
-                exe:  StrLower(WinGetProcessName(hwnd)),
-                cls:  WinGetClass(hwnd),
-                used: false
-            })
+            try avail.Push(this.WindowInfo(hwnd, readTabs))
         }
 
         monCount := MonitorGetCount()
         plan := []
-        matchedHwnds := Map()
+        matches := this.MatchWindows(entries, avail)
+        sshNote := ""
+        if readTabs && this.reconnectSSH {
+            try sshNote := XPipe.Complete(entries, avail, matches, Features.path)
+            catch as err
+                sshNote := "，SSH 补齐失败：" err.Message
+        }
+        if this.openMissingApps && matches.Count < entries.Length {
+            pending := LayoutApps.StartMissing(entries, matches, avail)
+            if pending.Count {
+                ShowTip("正在打开 " pending.Count " 个程序…", 1200)
+                LayoutApps.Wait(pending, matches, avail, A_TickCount + Config.Layout.launchTimeoutMs)
+            }
+        }
 
-        for e in entries {
-            target := this.PickMatchingWindow(avail, StrLower(e.exe), e.cls)
-            if !target
+        missing := ""
+        for i, e in entries {
+            if !matches.Has(i) || !WinExist(matches[i].hwnd) {
+                missing .= (missing = "" ? "" : "、") (e.title != "" ? e.title : e.exe)
                 continue
-            target.used := true
-            hwnd := target.hwnd
-            matchedHwnds[hwnd] := true
+            }
+            hwnd := matches[i].hwnd
 
             mon := Min(Max(1, e.mon), monCount)
             MonitorGetWorkArea(mon, &waL, &waT, &waR, &waB)
@@ -365,10 +448,16 @@ class Layout {
             })
         }
 
+        ; 非空布局全部失败时保留桌面，显式保存的空布局仍可用于清场。
+        if entries.Length && !plan.Length {
+            ShowTip("未能恢复：" missing sshNote, 3500, "FF4D4F")
+            return 0
+        }
+
         ; 1. 异步批量最小化无关窗口 (ShowWindowAsync 并行触发, 不逐个阻塞等动画)
         if minimizeOthers {
             for w in avail {
-                if !matchedHwnds.Has(w.hwnd) {
+                if !w.used {
                     if !DllCall("user32\IsIconic", "Ptr", w.hwnd)
                         DllCall("user32\ShowWindowAsync", "Ptr", w.hwnd, "Int", 6) ; SW_MINIMIZE
                 }
@@ -381,6 +470,13 @@ class Layout {
                 DllCall("user32\ShowWindow", "Ptr", p.hwnd, "Int", 9) ; SW_RESTORE
             else if (DllCall("user32\IsZoomed", "Ptr", p.hwnd) && p.minmax != 1)
                 DllCall("user32\ShowWindow", "Ptr", p.hwnd, "Int", 1) ; SW_SHOWNORMAL
+        }
+
+        ; 窗口已还原，再选中保存的标签。最后统一处理窗口层级和焦点。
+        missedTabs := 0
+        for i, w in matches {
+            if w.exe = "WindowsTerminal.exe" && entries[i].title != "" && !this.RestoreTab(entries[i], w)
+                missedTabs++
         }
 
         ; 3. 用 DeferWindowPos 原子批量移位 + 排 Z-order (一帧内同时就位, 不逐个闪烁)
@@ -400,8 +496,14 @@ class Layout {
                               , "UInt", SWP_NOACTIVATE, "Ptr")
                 i--
             }
-            if hdwp
-                DllCall("user32\EndDeferWindowPos", "Ptr", hdwp)
+            if !hdwp || !DllCall("user32\EndDeferWindowPos", "Ptr", hdwp) {
+                ; 某个新窗口提前关闭会使整批定位失败，其余窗口逐个重试。
+                loop plan.Length {
+                    p := plan[plan.Length - A_Index + 1]
+                    DllCall("user32\SetWindowPos", "Ptr", p.hwnd, "Ptr", -1,
+                        "Int", p.x, "Int", p.y, "Int", p.w, "Int", p.h, "UInt", SWP_NOACTIVATE)
+                }
+            }
 
             ; 仅在需要时解除 TOPMOST / 最大化 / 调整透明度 (避免无谓触发 DWM 重绘闪屏)
             i := plan.Length
@@ -432,18 +534,99 @@ class Layout {
             ShowTip("空布局 [" name "] " (minimizeOthers ? "已最小化无关窗口" : "保持当前窗口"), 1800)
             return 0
         }
-        ShowTip("已恢复布局 [" name "] (" plan.Length "/" entries.Length " 个窗口)", 1800, "39C5BB")
+        note := missedTabs ? "，" missedTabs " 个终端未能切回标签页" : ""
+        if missing != ""
+            note .= "，未恢复：" missing
+        ShowTip("已恢复布局 [" name "] (" plan.Length "/" entries.Length " 个窗口)" note sshNote, note || sshNote ? 3500 : 1800, "39C5BB")
         return plan.Length
     }
 
-    static PickMatchingWindow(avail, exeLower, cls) {
-        ; 优先精确匹配同 exe + 同 class
+    static FindTab(e, w) {
+        ; 原标签 ID 优先，其次保留已选中的同名标签，最后取第一个同名标签。
+        savedId := ""
+        if e.instance = w.instance {
+            for tab in e.tabs
+                if tab.selected
+                    savedId := tab.id
+        }
+        found := ""
+        for tab in w.tabs {
+            if tab.title != e.title
+                continue
+            if savedId != "" && tab.id = savedId
+                return tab
+            if !found || tab.selected
+                found := tab
+        }
+        return found
+    }
+
+    static RestoreTab(e, w) {
+        try {
+            ; 某些最小化窗口在还原后才能枚举标签。
+            if !w.tabs.Length
+                w := this.WindowInfo(w.hwnd)
+            if !w.tabs.Length
+                return w.title = e.title
+            tab := this.FindTab(e, w)
+            return tab && TerminalTabs.Select(tab)
+        }
+        return false
+    }
+
+    static MatchWindows(entries, avail) {
+        matches := Map()
         for w in avail
-            if (!w.used && w.exe = exeLower && w.cls = cls)
+            w.used := false
+        ; 先为所有仍在的终端保留原窗口，切换标签页不影响归位。
+        for i, e in entries {
+            if e.instance = ""
+                continue
+            for w in avail {
+                if !w.used && w.exe = e.exe && w.cls = e.cls && w.instance = e.instance {
+                    matches[i] := w
+                    w.used := true
+                    break
+                }
+            }
+        }
+        for i, e in entries {
+            if matches.Has(i)
+                continue
+            target := this.PickMatchingWindow(avail, e)
+            if target {
+                matches[i] := target
+                target.used := true
+            }
+        }
+        return matches
+    }
+
+    static PickMatchingWindow(avail, e) {
+        if e.instance != "" {
+            ; 同一 SSH 主机可能在多个窗口里，优先使用已选中该主机的窗口。
+            isSsh := e.exe = "WindowsTerminal.exe" && XPipe.IsSSH(e.title)
+            candidate := ""
+            for w in avail {
+                if w.used || w.exe != e.exe || w.cls != e.cls || e.title = ""
+                    continue
+                if (w.tabs.Length ? !this.FindTab(e, w) : w.title != e.title)
+                    continue
+                if isSsh && w.title = e.title
+                    return w
+                if candidate && !isSsh
+                    return ""
+                if !candidate
+                    candidate := w
+            }
+            return candidate
+        }
+        ; 普通应用和旧快照沿用原有顺序，优先同类名。
+        for w in avail
+            if !w.used && w.exe = e.exe && w.cls = e.cls
                 return w
-        ; 退而匹配同 exe
         for w in avail
-            if (!w.used && w.exe = exeLower)
+            if !w.used && w.exe = e.exe
                 return w
         return ""
     }
@@ -592,6 +775,14 @@ class Layout {
         UseDirectInput(search)
         search.OnEvent("Change", (*) => this.RefreshManager())
 
+        ssh := g.AddCheckbox("xm y+10", "恢复时自动补齐缺失的 SSH 连接")
+        ssh.Value := this.reconnectSSH
+        ssh.OnEvent("Click", (ctrl, *) => this.SetReconnectSSH(ctrl))
+        g.AddButton("x+16 yp-4 w110", "XPipe 绑定…").OnEvent("Click", (*) => this.EditSSH())
+        apps := g.AddCheckbox("x+16 yp+4", "自动打开缺失的程序")
+        apps.Value := this.openMissingApps
+        apps.OnEvent("Click", (ctrl, *) => this.SetOpenMissingApps(ctrl))
+
         g.OnEvent("Escape", (*) => this.OnEscape())
         g.OnEvent("Close",  (*) => this.CloseManager())
 
@@ -606,6 +797,70 @@ class Layout {
         this.RefreshManager(IniRead(Features.path, "Layout", "LastSelected", ""))
         g.Show()
         lb.Focus()
+    }
+
+    static SetOpenMissingApps(ctrl) {
+        try {
+            IniWrite(ctrl.Value, Features.path, "Layout", "OpenMissingApps")
+            this.openMissingApps := ctrl.Value
+        } catch as err {
+            ctrl.Value := this.openMissingApps
+            ShowTip("保存布局偏好失败：" err.Message, 2000, "FF4D4F")
+        }
+    }
+
+    static SetReconnectSSH(ctrl) {
+        try {
+            IniWrite(ctrl.Value, Features.path, "Layout", "ReconnectSSH")
+            this.reconnectSSH := ctrl.Value
+        } catch as err {
+            ctrl.Value := this.reconnectSSH
+            ShowTip("保存 SSH 偏好失败：" err.Message, 2000, "FF4D4F")
+        }
+    }
+
+    static EditSSH() {
+        name := this.SelectedName()
+        hosts := Map()
+        hosts.CaseSense := false
+        for e in this.ReadEntries(name)
+            for title in XPipe.Titles(e)
+                hosts[title] := IniRead(Features.path, "XPipe", title, "")
+        if !hosts.Count {
+            ShowTip("请先选择包含 SSH 标签页的布局", 2000)
+            return
+        }
+        dialog := Gui("+Owner" this.gui.Hwnd " +AlwaysOnTop -MinimizeBox -MaximizeBox", "XPipe 连接绑定")
+        dialog.SetFont("s10", "Microsoft YaHei")
+        dialog.AddText("w440", "填写 XPipe 中的完整连接名，留空则不自动连接。绑定适用于所有布局。")
+        fields := Map()
+        for title, value in hosts {
+            dialog.AddText("xm y+12 w440", title)
+            fields[title] := dialog.AddEdit("xm y+3 w440", value)
+        }
+        dialog.AddButton("xm y+14 w96 Default", "保存").OnEvent("Click", SaveBindings)
+        dialog.OnEvent("Escape", (*) => dialog.Destroy())
+        dialog.Show()
+
+        SaveBindings(*) {
+            for title, field in fields {
+                value := Trim(field.Value)
+                if value != "" && !XPipe.ValidName(value) {
+                    field.Focus()
+                    ShowTip("请填写连接名，不要包含命令、引号或通配符", 2500, "FF4D4F")
+                    return
+                }
+            }
+            try {
+                for title, field in fields
+                    IniWrite(Trim(field.Value), Features.path, "XPipe", title)
+            } catch as err {
+                ShowTip("保存绑定失败：" err.Message, 2500, "FF4D4F")
+                return
+            }
+            dialog.Destroy()
+            ShowTip("已保存 XPipe 连接绑定", 1500)
+        }
     }
 
     static RememberSelection() {
@@ -830,7 +1085,14 @@ class Layout {
             flags := (e.minmax = 1 ? " [最大化]" : "")
                    . (e.topmost ? " [置顶]" : "")
                    . (e.alpha < 255 ? " [透明 " Round(e.alpha * 100 / 255) "%]" : "")
-            txt .= i ". " e.exe "  (屏#" e.mon "  " pos ")" flags "`r`n"
+            label := e.title != "" ? "终端 · " e.title : e.exe
+            if e.tabs.Length > 1
+                label := "终端 · " e.tabs.Length " 个标签页"
+            txt .= i ". " label "  (屏#" e.mon "  " pos ")" flags "`r`n"
+            if e.tabs.Length > 1 {
+                for tab in e.tabs
+                    txt .= "    " (tab.selected ? "▶ " : "    ") tab.title "`r`n"
+            }
         }
         this.edPreview.Value := txt
     }
@@ -850,14 +1112,35 @@ class Layout {
         this.Restore(name, minOthers)
     }
 
-    static OverwriteSelected() {
+    static ManagerReady() {
+        return IsObject(this.gui) && WinActive(this.gui.Hwnd)
+            && !SendMessage(0x1018, 0, 0, this.lbNames.Hwnd) && !Palette.IsImeComposing(this.search)
+    }
+
+    static OverwriteSlot(name, *) {
         Nav.capsUsed := true
-        name := this.SelectedName()
+        ; 松开功能键再关闭面板，避免长按连发落到下一个窗口。
+        if Palette.IsNavReady() {
+            KeyWait name
+            if Palette.IsNavReady()
+                Palette.QuickLayout(name, true)
+        } else if this.ManagerReady() {
+            this.OverwriteSelected(name)
+            KeyWait name
+        }
+    }
+
+    static OverwriteSelected(slot := "") {
+        Nav.capsUsed := true
+        name := slot != "" ? slot : this.SelectedName()
         if name = ""
             return
         try {
             this.Save(name, , true)
-            this.UpdatePreview()
+            if slot != ""
+                this.RefreshManager(name)
+            else
+                this.UpdatePreview()
         } catch as e
             ShowTip("更新失败：" e.Message, 2000, "FF4D4F")
     }

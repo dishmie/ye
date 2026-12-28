@@ -76,7 +76,12 @@ class Config {
     ; --- 窗口布局快照 ---
     static Layout := {
         autoOnModeSwitch:       true,  ; 自动恢复同名布局的初始值，菜单设置优先
-        minimizeOthersOnSwitch: true   ; 恢复布局时自动最小化无关窗口 (一键清场)
+        minimizeOthersOnSwitch: true,  ; 恢复布局时自动最小化无关窗口 (一键清场)
+        openMissingApps: true,
+        launchTimeoutMs: 8000,         ; 所有缺失程序共用一次等待
+        ; 可指定启动入口。普通程序的键用小写 exe 名，终端脚本用布局预览里的标题。
+        programs: Map("chatgpt.exe", "shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App"),
+        terminalScripts: Map("本地服务", "D:\yang\cao\shell\services.bat")
     }
 
     ; --- 导航/鼠标/窗口 ---
@@ -104,6 +109,8 @@ class Config {
 
     ; --- 路径 ---
     static Paths := {
+        xpipe:     "D:\rj\xpipe-18.7\bin\xpipe.exe",
+        wt:        "D:\scoop\apps\windows-terminal\current\wt.exe",
         trayIcon:  "d:\yangbalu\ico\eden\ye.ico",
         fixWifi:   "D:\yangbalu\cao\shell\fix_wifi.bat",
         hugoBlog:  "D:\emacs-30.1\Org\blog"

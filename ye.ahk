@@ -44,6 +44,9 @@ A_MaxHotkeysPerInterval := Config.HotkeyRate.maxPerInterval
 #Include lib\Util.ahk
 #Include lib\Features.ahk
 #Include lib\RapidOcr.ahk
+#Include lib\TerminalTabs.ahk
+#Include lib\XPipe.ahk
+#Include lib\LayoutApps.ahk
 #Include modules\Indicator.ahk
 #Include modules\Nav.ahk
 #Include modules\AppSwitch.ahk
@@ -63,23 +66,24 @@ Features.Load()
 Features.Bind("Palette.Reload", "^!r", (*) => Reload())
 
 ; --- 按开关启动模块 ---
-; 名字 -> 类的映射; 加新模块时在这里和 config.ahk 各加一行即可
-Registry := Map(
-    "Indicator", Indicator,
-    "Nav",       Nav,
-    "AppSwitch", AppSwitch,
-    "Sms",       Sms,
-    "RegexGen",  RegexGen,
-    "PortCheck",     PortCheck,
-    "ShutdownTimer", ShutdownTimer,
-    "SnipOcr",       SnipOcr,
-    "Layout",        Layout,
-    "Palette",       Palette,
-    "Basic",         Basic
-)
+; HotIf 同键优先使用先注册的变体。数组保证面板覆盖键先于大写键+F1/F4/F7/F8/F9。
+Registry := [
+    Layout,
+    AppSwitch,
+    Basic,
+    Indicator,
+    Nav,
+    Palette,
+    PortCheck,
+    RegexGen,
+    ShutdownTimer,
+    Sms,
+    SnipOcr
+]
 
 failed := []
-for name, cls in Registry {
+for cls in Registry {
+    name := cls.Prototype.__Class
     if !Config.Modules.Get(name, false)
         continue
     ; 单个模块出错不影响其他模块

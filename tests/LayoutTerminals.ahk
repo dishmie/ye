@@ -1,0 +1,220 @@
+#Requires AutoHotkey v2.0
+#SingleInstance Off
+#NoTrayIcon
+; 合成快照和候选窗口，不移动桌面窗口或修改用户布局。
+#Warn VarUnset, Off
+#Include ..\config.ahk
+#Include ..\lib\TerminalTabs.ahk
+#Include ..\lib\XPipe.ahk
+#Include ..\lib\LayoutApps.ahk
+#Include ..\modules\Layout.ahk
+
+class TestLayout extends Layout {
+    static iniPath := A_Temp "\ye-layout-" DllCall("GetCurrentProcessId") ".ini"
+    static windows := []
+    static CaptureVisibleWindows() => this.windows
+}
+
+ShowTip(*) => 0
+
+class MockLayoutApps extends LayoutApps {
+    static calls := []
+    static windows := []
+    static Launch(e, cache) {
+        this.calls.Push(e)
+        if e.exe = "failed.exe"
+            throw Error("mock launch failure")
+        return true
+    }
+    static Candidates(pending, claimed) {
+        windows := []
+        for w in this.windows
+            if !claimed.Has(w.hwnd)
+                windows.Push(w)
+        return windows
+    }
+}
+
+TestApps() {
+    chrome := {exe: "chrome.exe", cls: "Chrome_WidgetWin_1", instance: "", program: ""}
+    failed := chrome.Clone(), failed.exe := "failed.exe"
+    slow := chrome.Clone(), slow.exe := "slow.exe"
+    menu := Terminal("10:11", "本地服务")
+    ssh := Terminal("20:21", "root@vm-a")
+    db := Terminal("30:31", "MariaDB-3306")
+    entries := [failed, slow, menu, chrome, ssh, db]
+    remote := ssh.Clone(), remote.hwnd := 100
+    avail := [remote]
+    matches := Layout.MatchWindows(entries, avail)
+    pending := MockLayoutApps.StartMissing(entries, matches, avail)
+    Check(MockLayoutApps.calls.Length = 4 && pending.Count = 3, "continue after throw, skip unbound terminals")
+    browser := chrome.Clone(), browser.hwnd := 101, browser.used := false
+    dashboard := Terminal("40:41", "本地服务 [menu-234]")
+    dashboard.hwnd := 102, dashboard.used := false
+    MockLayoutApps.windows := [browser, dashboard]
+    MockLayoutApps.Wait(pending, matches, avail, A_TickCount)
+    Check(pending.Count = 1 && pending.Has(2), "timeout isolated")
+    Check(matches[3] = dashboard && matches[4] = browser && matches[5] = remote, "preserve other slots")
+    Check(!MockLayoutApps.StartMissing([menu, chrome], Map(1, dashboard, 2, browser), []).Count, "do not relaunch")
+    Check(MockLayoutApps.calls.Length = 4, "no duplicate launches")
+    Check(!LayoutApps.ValidPath("other.exe", A_AhkPath), "snapshot executable must match")
+    Check(LayoutApps.SavedPath(ssh) = "", "never relaunch a generic terminal")
+    if !A_IsCompiled {
+        SplitPath(A_AhkPath, &exe)
+        app := Terminal("", "")
+        app.exe := exe, app.cls := "AutoHotkey", app.hwnd := A_ScriptHwnd
+        TestLayout.windows := [app]
+        DetectHiddenWindows(true)
+        try TestLayout.Save("app")
+        finally DetectHiddenWindows(false)
+        saved := TestLayout.ReadEntries("app")[1]
+        Check(saved.program = A_AhkPath && LayoutApps.Resolve(saved, {}) = A_AhkPath, "executable path round trip")
+    }
+}
+
+class MockXPipe extends XPipe {
+    static calls := []
+    static Launch(w, jobs) {
+        this.calls.Push({target: w, jobs: jobs})
+        result := w ? w.Clone() : Terminal("80:81", jobs[1].title)
+        result.tabs := w ? w.tabs.Clone() : []
+        for job in jobs
+            result.tabs.Push({title: job.title, selected: false, id: "new"})
+        return result
+    }
+}
+
+TestReconnect(saved, path) {
+    IniWrite("group/alpha", path, "XPipe", "root@vm-a")
+    IniWrite("beta prod", path, "XPipe", "root@vm-b")
+    for name in ["--help", "wild*", "bad`; new-tab cmd", 'a"b', "a`nb"]
+        Check(!XPipe.ValidName(name), "reject unsafe connection names")
+    Check(XPipe.ValidName("分组/服务器 1"), "Unicode connection name")
+    Check(XPipe.Titles(saved).Length = 2, "skip non SSH tabs")
+    a := saved.tabs[1], b := saved.tabs[2]
+    db := Terminal("81:82", "MariaDB-3306")
+    m := Layout.MatchWindows([saved], [db])
+    MockXPipe.Complete([saved], [db], m, path)
+    call := MockXPipe.calls[1]
+    Check(!call.target && call.jobs.Length = 2 && !db.used, "create separate window")
+    Check(call.jobs[1].name = "group/alpha" && call.jobs[2].name = "beta prod", "saved tab order")
+    cmd := XPipe.Command("wt.exe", "C:\Program Files\xpipe.exe", false, call.jobs)
+    Check(InStr(cmd, "-w new") && InStr(cmd, '; new-tab ') && InStr(cmd, 'launch "beta prod"'), "quoted batch")
+    window := m[1]
+    MockXPipe.Complete([saved], [window], m, path)
+    Check(MockXPipe.calls.Length = 1, "idempotent restore")
+    window.tabs := [a, a]
+    MockXPipe.Complete([saved], [window], m, path)
+    call := MockXPipe.calls[2]
+    Check(call.target = window && call.jobs.Length = 1 && call.jobs[1].title = b.title, "two A only need B")
+    Check(InStr(XPipe.Command("wt.exe", "xpipe.exe", true, call.jobs), "-w 0 new-tab"), "append to existing")
+    window := Terminal("82:83", b.title)
+    window.tabs := [b]
+    m := Layout.MatchWindows([saved], [window])
+    MockXPipe.Complete([saved], [window], m, path)
+    call := MockXPipe.calls[3]
+    Check(call.target = window && call.jobs.Length = 1 && call.jobs[1].title = a.title, "only B open")
+    Check(XPipe.Missing([b.title, b.title], window).Length = 1, "saved duplicates counted")
+    IniDelete(path, "XPipe", b.title)
+    IniWrite("bad*", path, "XPipe", a.title)
+    result := MockXPipe.Complete([saved], [], Map(), path)
+    Check(MockXPipe.calls.Length = 3 && InStr(result, "未绑定"), "skip invalid and missing bindings")
+}
+
+Terminal(id, title) {
+    return {exe: "WindowsTerminal.exe", cls: "CASCADIA_HOSTING_WINDOW_CLASS",
+        instance: id, title: Layout.TerminalTitle(title), tabs: [],
+        mon: 1, rx: 0, ry: 0, rw: 0.5, rh: 1, minmax: 0, topmost: 0, alpha: 255}
+}
+
+checks := 0
+Check(ok, label) {
+    global checks
+    checks++
+    if !ok
+        throw Error(label)
+}
+
+try {
+    TestApps()
+    localMenu := Terminal("10:11", "本地服务 [menu-25136]")
+    ssh := Terminal("20:21", "root@vm-a:~")
+    db := Terminal("10:12", "MariaDB-3306")
+    TestLayout.windows := [localMenu, ssh]
+    TestLayout.Save("d")
+    entries := TestLayout.ReadEntries("d")
+    Check(entries[1].title == "本地服务" && entries[2].title == "root@vm-a", "stable titles")
+    Check(entries[1].instance == "10:11" && entries[2].instance == "20:21", "saved identities")
+
+    otherTab := Terminal("20:21", "root@vm-b:/tmp")
+    for order in [[db, otherTab, localMenu], [otherTab, db, localMenu], [localMenu, db, otherTab]] {
+        m := Layout.MatchWindows(entries, order)
+        Check(m[1] = localMenu && m[2] = otherTab && !db.used, "z-order / changed tab")
+    }
+    reopened := Terminal("30:31", "管理员:  本地服务 [menu-9000]")
+    remote := Terminal("40:41", "root@vm-a:/srv")
+    m := Layout.MatchWindows(entries, [db, remote, reopened])
+    Check(m[1] = reopened && m[2] = remote, "reopened menu and SSH")
+    m := Layout.MatchWindows(entries, [db, remote])
+    Check(m.Count = 1 && m[2] = remote && !db.used, "missing menu")
+    m := Layout.MatchWindows(entries, [db, reopened, Terminal("50:51", "本地服务"), Terminal("20:99", "root@vm-b:~")])
+    Check(!m.Count, "ambiguous title and different host")
+    m := Layout.MatchWindows([remote, ssh], [ssh, Terminal("70:71", "root@vm-a:~")])
+    Check(m[2] = ssh && m[1].instance = "70:71", "reserve existing instances first")
+
+    tabA := {id: "42.1", title: "root@vm-a", selected: true}
+    tabB := {id: "42.2", title: "root@vm-b", selected: false}
+    tabC := {id: "42.3", title: "build | test", selected: false}
+    ssh.tabs := [tabA, tabB, tabC]
+    TestLayout.windows := [localMenu, ssh]
+    TestLayout.Save("tabs")
+    saved := TestLayout.ReadEntries("tabs")[2]
+    TestReconnect(saved, TestLayout.iniPath)
+    Check(saved.tabs.Length = 3 && saved.tabs[1].selected && !saved.tabs[2].selected, "selected tab stored")
+    Check(saved.tabs[3].title == tabC.title && saved.tabs[1].id == tabA.id, "tab names and IDs")
+    otherTab.tabs := [tabB, tabA]
+    Check(Layout.FindTab(saved, otherTab) = tabA, "reordered tabs")
+    Check(Layout.FindTab(entries[2], otherTab) = tabA, "previous layout with title only")
+    recreated := Terminal("60:61", "root@vm-b:~")
+    recreated.tabs := [tabB, {id: "42.4", title: "root@vm-a", selected: false}]
+    Check(Layout.MatchWindows([saved], [db, recreated])[1] = recreated, "inactive tab after reopen")
+    Check(Layout.FindTab(saved, recreated) = recreated.tabs[2], "match by host after reopen")
+    Check(Layout.MatchWindows([saved], [recreated, remote])[1] = remote, "prefer window already showing host")
+    otherTab.tabs := [tabB]
+    Check(!Layout.RestoreTab(saved, otherTab), "missing tab")
+    active := {id: "42.5", title: "root@vm-a", selected: true}
+    original := {id: tabA.id, title: "root@vm-a", selected: false}
+    otherTab.tabs := [active, original]
+    Check(Layout.FindTab(saved, otherTab) = original, "saved ID beats active duplicate")
+    recreated.tabs := [original, active]
+    recreated.title := active.title
+    Check(Layout.FindTab(saved, recreated) = active, "keep active duplicate after reopen")
+    Check(Layout.MatchWindows([saved], [db, recreated])[1] = recreated, "duplicate tabs still restore window")
+    recreated.title := tabB.title
+    recreated.tabs := [{id: tabB.id, title: tabB.title, selected: true}, original,
+        {id: "42.6", title: original.title, selected: false}]
+    Check(Layout.FindTab(saved, recreated) = original, "first matching inactive duplicate")
+    background := Terminal("80:81", "root@vm-b:~")
+    background.tabs := recreated.tabs
+    Check(Layout.MatchWindows([saved], [recreated, background])[1] = recreated, "first window with inactive host")
+    TestLayout.windows := [localMenu]
+    TestLayout.Save("tabs")
+    Check(IniRead(TestLayout.iniPath, "tabs", "tab2_1", "") = "", "overwrite clears old tabs")
+
+    TestLayout.windows := [Terminal("10:15", "build | test`r`nline")]
+    TestLayout.Save("pipes")
+    Check(TestLayout.ReadEntries("pipes")[1].title == "build | test line", "INI separators")
+    IniWrite("count=1`nw1=WindowsTerminal.exe|CASCADIA_HOSTING_WINDOW_CLASS|1|0|0|1|1|0|0|255", TestLayout.iniPath, "old")
+    legacy := TestLayout.ReadEntries("old")
+    Check(Layout.MatchWindows(legacy, [db, ssh])[1] = db, "legacy snapshot")
+    app := {exe: "Code.exe", cls: "old", instance: ""}
+    candidate := {exe: "code.exe", cls: "new", instance: ""}
+    Check(Layout.MatchWindows([app], [candidate])[1] = candidate, "ordinary exe fallback")
+    FileAppend("PASS " checks " checks`n", "*")
+} catch as e {
+    FileAppend("FAIL " e.Message "`n" e.Stack "`n", "**", "UTF-8")
+    ExitApp 1
+} finally {
+    if FileExist(TestLayout.iniPath)
+        FileDelete(TestLayout.iniPath)
+}
