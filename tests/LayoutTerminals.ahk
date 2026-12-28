@@ -207,6 +207,12 @@ try {
     IniWrite("count=1`nw1=WindowsTerminal.exe|CASCADIA_HOSTING_WINDOW_CLASS|1|0|0|1|1|0|0|255", TestLayout.iniPath, "old")
     legacy := TestLayout.ReadEntries("old")
     Check(Layout.MatchWindows(legacy, [db, ssh])[1] = db, "legacy snapshot")
+    TestLayout.Save("空布局", true, , "pipes")
+    TestLayout.Save("snapshot", false, , "空布局")
+    Check(InStr(IniRead(TestLayout.iniPath), "pipes`n空布局`nsnapshot`nold"), "insert directly below selected layout")
+    Check(TestLayout.ReadEntries("空布局").Length = 0 && TestLayout.ReadEntries("snapshot")[1].title == "build | test line", "insert empty and captured layouts")
+    TestLayout.Save("last", true, , "old")
+    Check(TestLayout.ListNames()[-1] == "last" && TestLayout.ReadEntries("old").Length = 1, "insert after last preserves previous layout")
     app := {exe: "Code.exe", cls: "old", instance: ""}
     candidate := {exe: "code.exe", cls: "new", instance: ""}
     Check(Layout.MatchWindows([app], [candidate])[1] = candidate, "ordinary exe fallback")

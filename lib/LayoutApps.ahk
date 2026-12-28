@@ -65,10 +65,11 @@ class LayoutApps {
         if e.exe = "WindowsTerminal.exe" {
             ; 只运行配置中明确绑定的面板。保留 bat 自己设置的标题和菜单快捷键。
             script := Config.Layout.terminalScripts.Get(e.title, "")
-            if !FileExist(script) || !RegExMatch(script, "i)\.(bat|cmd)$") || !FileExist(Config.Paths.wt)
+            wt := XPipe.ResolveWT()
+            if !FileExist(script) || !RegExMatch(script, "i)\.(bat|cmd)$") || !FileExist(wt)
                 return false
             SplitPath(script, &name, &dir)
-            Run('"' Config.Paths.wt '" -w new new-tab --useApplicationTitle -d "' dir '" "'
+            Run('"' wt '" -w new new-tab --useApplicationTitle -d "' dir '" "'
                 . A_ComSpec '" /d /c "' name '"', dir)
             return true
         }

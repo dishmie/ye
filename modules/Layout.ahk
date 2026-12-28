@@ -302,6 +302,7 @@ class Layout {
     }
 
     static CreatePrompt() {
+        after := this.SelectedName()
         dialog := Gui("+Owner" this.gui.Hwnd " +AlwaysOnTop -MinimizeBox -MaximizeBox", "新建布局")
         dialog.SetFont("s10", "Microsoft YaHei")
         input := dialog.AddEdit("w280")
@@ -323,7 +324,7 @@ class Layout {
                     return
                 }
             }
-            try this.Save(name, empty.Value)
+            try this.Save(name, empty.Value, , after)
             catch as e {
                 ShowTip("创建失败：" e.Message, 2000, "FF4D4F")
                 return
@@ -331,16 +332,12 @@ class Layout {
             dialog.Destroy()
             this.search.Value := ""
             this.search.Visible := false
-            this.RefreshManager()
-            for row, saved in this.names {
-                if saved = name
-                    this.SelectRow(row)
-            }
+            this.RefreshManager(name)
             this.lbNames.Focus()
         }
     }
 
-    static Save(name, empty := false, allowEmptyOverwrite := false) {
+    static Save(name, empty := false, allowEmptyOverwrite := false, after := "") {
         name := Trim(name)
         if (name = "")
             return 0
@@ -362,7 +359,17 @@ class Layout {
             for j, tab in w.tabs
                 section .= "`ntab" i "_" j "=" tab.selected "|" tab.id "|" tab.title
         }
-        IniWrite(section, this.iniPath, name)
+        if after = ""
+            IniWrite(section, this.iniPath, name)
+        else {
+            ; 按布局名定位，避免筛选后的行号与文件顺序不一致。
+            source := FileRead(this.iniPath, "CP0")
+            if SubStr(source, -1) != "`n"
+                source .= "`r`n"
+            pos := this.SectionRange(source, after).stop
+            block := "[" name "]`r`n" StrReplace(section, "`n", "`r`n") "`r`n"
+            this.WriteVerified(SubStr(source, 1, pos - 1) block SubStr(source, pos), Map(after, after))
+        }
         ShowTip("已保存布局 [" name "] (" wins.Length " 个窗口)", 2000, "39C5BB")
         return wins.Length
     }

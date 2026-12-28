@@ -118,9 +118,73 @@ class XPipe {
         return StrGet(buf, n)
     }
 
+    static PathCandidates(exe) {
+        ; 仅在 PATH 的绝对目录中查找，不从脚本工作目录启动同名程序。
+        candidates := []
+        for dir in StrSplit(EnvGet("PATH"), ";") {
+            dir := Trim(dir, ' "')
+            if RegExMatch(dir, "i)^[a-z]:\\")
+                candidates.Push(RTrim(dir, "\") "\" exe)
+        }
+        return candidates
+    }
+
+    static ResolveWT() {
+        paths := Config.Paths.wt != "" ? [Config.Paths.wt] : this.PathCandidates("wt.exe")
+        if Config.Paths.wt = "" {
+            if pid := ProcessExist("WindowsTerminal.exe") {
+                try {
+                    SplitPath(ProcessGetPath(pid), , &folder)
+                    paths.Push(folder "\wt.exe")
+                }
+            }
+            paths.Push(EnvGet("LOCALAPPDATA") "\Microsoft\WindowsApps\wt.exe")
+        }
+        for path in paths {
+            if !FileExist(path) || DirExist(path)
+                continue
+            ; Scoop 的 wt.exe 是转发器，追加标签前需用真实路径核对终端版本。
+            shim := RegExReplace(path, "i)\.exe$", ".shim")
+            if shim != path && FileExist(shim) {
+                try {
+                    if RegExMatch(FileRead(shim, "UTF-8"), 'im)^path\s*=\s*"([a-z]:\\[^"\r\n]+\\wt\.exe)"', &m)
+                        && FileExist(m[1])
+                        return m[1]
+                }
+                continue
+            }
+            return path
+        }
+        return ""
+    }
+
+    static ResolveCli() {
+        if Config.Paths.xpipe != ""
+            return Config.Paths.xpipe
+        candidates := this.PathCandidates("xpipe.exe")
+        if pid := ProcessExist("xpiped.exe") {
+            try {
+                SplitPath(ProcessGetPath(pid), , &home)
+                candidates.Push(home "\bin\xpipe.exe")
+            }
+        }
+        cached := IniRead(Features.path, "XPipeSettings", "LastCli", "")
+        candidates.Push(A_ProgramFiles "\XPipe\bin\xpipe.exe", EnvGet("LOCALAPPDATA") "\XPipe\bin\xpipe.exe")
+        if RegExMatch(cached, "i)^[a-z]:\\.*\\xpipe\.exe$")
+            candidates.Push(cached)
+        for path in candidates {
+            if FileExist(path) && !DirExist(path) {
+                if path != cached
+                    try IniWrite(path, Features.path, "XPipeSettings", "LastCli")
+                return path
+            }
+        }
+        return ""
+    }
+
     static Launch(w, jobs) {
-        cli := Config.Paths.xpipe
-        wt := Config.Paths.wt
+        cli := this.ResolveCli()
+        wt := this.ResolveWT()
         if !FileExist(cli) || !FileExist(wt)
             throw Error("请检查 config.ahk 中的 xpipe 和 wt 路径")
         ; xpipe launch 会按需启动守护进程。冷启动时先启动一次，避免多个标签并发启动。
@@ -134,7 +198,7 @@ class XPipe {
             before[hwnd] := true
         expected := []
         if w {
-            ; -w 0 指向最近激活的终端，只通过配置的 wt.exe 启动。
+            ; -w 0 指向最近激活的终端，核对路径以免发给另一版本。
             SplitPath(WinGetProcessPath(w.hwnd), , &folder)
             if (this.RealPath(folder "\wt.exe") != this.RealPath(wt) || WinGetPID(w.hwnd) ":" w.hwnd != w.instance)
                 throw Error("目标终端与配置的 wt.exe 不匹配")

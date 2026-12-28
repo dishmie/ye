@@ -109,8 +109,8 @@ class Config {
 
     ; --- 路径 ---
     static Paths := {
-        xpipe:     "D:\rj\xpipe-18.7\bin\xpipe.exe",
-        wt:        "D:\scoop\apps\windows-terminal\current\wt.exe",
+        xpipe:     "",  ; 留空自动查找，也可指定 xpipe.exe 的完整路径
+        wt:        "",  ; 留空自动查找，也可指定 wt.exe 的完整路径
         trayIcon:  "d:\yangbalu\ico\eden\ye.ico",
         fixWifi:   "D:\yangbalu\cao\shell\fix_wifi.bat",
         hugoBlog:  "D:\emacs-30.1\Org\blog"
