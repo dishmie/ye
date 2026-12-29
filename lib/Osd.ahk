@@ -132,7 +132,18 @@ class Osd {
 
         this.gui.Show("NoActivate x0 y0 w0 h0")
         Gdip.PushToWindow(this.gui.Hwnd, this.layered, this.x, this.y, this.baseAlpha)
+        this.RaiseOverlays()
         SetTimer this.holdTimer, -Max(200, duration)
+    }
+
+    ; 同为 TOPMOST 时仍有前后顺序。先抬状态栏，再抬提示，不激活或显示隐藏窗口。
+    static RaiseOverlays() {
+        for overlay in [Indicator.gui, this.gui] {
+            if IsObject(overlay) && DllCall("IsWindowVisible", "Ptr", overlay.Hwnd)
+                DllCall("SetWindowPos", "Ptr", overlay.Hwnd, "Ptr", -1
+                      , "Int", 0, "Int", 0, "Int", 0, "Int", 0
+                      , "UInt", 0x13) ; NOSIZE | NOMOVE | NOACTIVATE
+        }
     }
 
     static StartFade() {

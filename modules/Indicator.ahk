@@ -89,8 +89,27 @@ class Indicator {
         }
 
         Features.Bind("Indicator.Toggle", "^!F11", (*) => this.Toggle())
+        this.WatchActivation()
         if (cfg.syncMs > 0)
             SetTimer this.syncTimer, cfg.syncMs
+    }
+
+    ; 切回已置顶的窗口时，Windows 会重新排列置顶层。
+    static WatchActivation() {
+        shellMsg := DllCall("RegisterWindowMessage", "Str", "SHELLHOOK", "UInt")
+        if shellMsg && DllCall("RegisterShellHookWindow", "Ptr", A_ScriptHwnd) {
+            OnMessage(shellMsg, ObjBindMethod(this, "OnShellEvent"))
+            OnExit((*) => (DllCall("DeregisterShellHookWindow", "Ptr", A_ScriptHwnd), 0))
+        }
+    }
+
+    static OnShellEvent(event, hwnd, *) {
+        ; HSHELL_WINDOWACTIVATED / HSHELL_RUDEAPPACTIVATED
+        if (event = 4 || event = 0x8004) && hwnd
+            try {
+                if WinGetExStyle(hwnd) & 0x8
+                    Osd.RaiseOverlays()
+            }
     }
 
     static LoadPrefs() {

@@ -10,6 +10,7 @@ ShowTip(text, duration := 2000, accentHex := "") {
             return
         }
     }
+    Osd.RaiseOverlays()
     ToolTip text
     SetTimer () => ToolTip(), -duration
 }
