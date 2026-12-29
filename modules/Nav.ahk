@@ -172,7 +172,7 @@ class Nav {
     }
 
     static Move(key) {
-        ; 命令面板激活且非输入法组合态时, 大写+j/k 直接驱动面板列表上下选行
+        ; 命令面板或布局管理激活且非输入法组合态时, 大写+j/k 直接驱动列表上下选行
         ; (AHK 钩子热键不会捕获本脚本自己 SendInput 发出的 {Up}/{Down}, 因此在这里直连)
         if Palette.IsNavReady() {
             if (key = "Down") {
@@ -181,6 +181,16 @@ class Nav {
             }
             if (key = "Up") {
                 Palette.MoveSelection(-1)
+                return
+            }
+        }
+        if Layout.IsListNavReady() {
+            if (key = "Down") {
+                Layout.MoveRow(1)
+                return
+            }
+            if (key = "Up") {
+                Layout.MoveRow(-1)
                 return
             }
         }
@@ -194,13 +204,17 @@ class Nav {
         SendInput mods "{" key "}"
     }
 
-    ; g = 到文末, gg (双击) = 到文首; 配合 Alt 则为选中; 命令面板内跳转列表末/首行
+    ; g = 到文末, gg (双击) = 到文首; 配合 Alt 则为选中; 命令面板/布局管理内跳转列表末/首行
     static MoveG() {
         dbl := (A_TickCount - this.lastG < Config.Nav.doubleTapMs)
-        this.lastG := A_TickCount
+        this.lastG := dbl ? 0 : A_TickCount
         if Palette.IsNavReady() {
             if (Palette.items.Length > 0)
                 Palette.SetSelected(dbl ? 1 : Palette.items.Length)
+            return
+        }
+        if Layout.IsListNavReady() {
+            Layout.JumpList(dbl)
             return
         }
         alt := this.HasAltChord()

@@ -785,10 +785,13 @@ class Layout {
         ssh := g.AddCheckbox("xm y+10", "恢复时自动补齐缺失的 SSH 连接")
         ssh.Value := this.reconnectSSH
         ssh.OnEvent("Click", (ctrl, *) => this.SetReconnectSSH(ctrl))
-        g.AddButton("x+16 yp-4 w110", "XPipe 绑定…").OnEvent("Click", (*) => this.EditSSH())
-        apps := g.AddCheckbox("x+16 yp+4", "自动打开缺失的程序")
+        btnSsh := g.AddButton("x+16 yp-4 w110", "XPipe 绑定…")
+        btnSsh.OnEvent("Click", (*) => this.EditSSH())
+        btnSsh.GetPos(&btnX)
+        apps := g.AddCheckbox("xm y+10", "自动打开缺失的程序")
         apps.Value := this.openMissingApps
         apps.OnEvent("Click", (ctrl, *) => this.SetOpenMissingApps(ctrl))
+        g.AddButton("x" btnX " yp-4 w110", "终端脚本…").OnEvent("Click", (*) => this.EditScriptDirs())
 
         g.OnEvent("Escape", (*) => this.OnEscape())
         g.OnEvent("Close",  (*) => this.CloseManager())
@@ -869,6 +872,8 @@ class Layout {
             ShowTip("已保存 XPipe 连接绑定", 1500)
         }
     }
+
+    static EditScriptDirs() => ScriptDirsDialog.Open(this.gui)
 
     static RememberSelection() {
         name := this.SelectedName()
@@ -982,6 +987,12 @@ class Layout {
         twice := A_PriorKey = "g" && A_TickCount - this.lastG < Config.Nav.doubleTapMs
         this.lastG := twice ? 0 : A_TickCount
         this.SelectRow(twice ? 1 : this.lbNames.GetCount())
+    }
+
+    static JumpList(toTop) {
+        count := this.lbNames.GetCount()
+        if count
+            this.SelectRow(toTop ? 1 : count)
     }
 
     static FocusSearch() {
@@ -1124,6 +1135,13 @@ class Layout {
             && !SendMessage(0x1018, 0, 0, this.lbNames.Hwnd) && !Palette.IsImeComposing(this.search)
     }
 
+    static IsListNavReady() {
+        if !this.ManagerReady()
+            return false
+        focus := DllCall("GetFocus", "Ptr")
+        return focus = this.search.Hwnd || focus = this.lbNames.Hwnd
+    }
+
     static OverwriteSlot(name, *) {
         Nav.capsUsed := true
         ; 松开功能键再关闭面板，避免长按连发落到下一个窗口。
@@ -1176,5 +1194,180 @@ class Layout {
                 break
             }
         }
+    }
+}
+
+class ScriptDirsDialog {
+    static Open(owner) {
+        dirs := []
+        for d in LayoutApps.ScriptDirs()
+            dirs.Push(d)
+
+        dialog := Gui("+Owner" owner.Hwnd " +AlwaysOnTop -MinimizeBox -MaximizeBox", "终端脚本配置")
+        dialog.Opt("+OwnDialogs")
+        dialog.SetFont("s9.5", "Microsoft YaHei")
+        dialog.AddText("w520", "粘贴或拖入目录 / .bat / .cmd / .ps1 路径，将自动按类型适配：")
+        edPath := dialog.AddEdit("xm y+6 w432")
+        cue := "粘贴目录或脚本路径（支持直接拖入文件或文件夹）"
+        SendMessage(0x1501, true, StrPtr(cue), edPath.Hwnd)
+        dialog.AddButton("x+8 yp-1 w80", "添加").OnEvent("Click", AddFromInput)
+        lb := dialog.AddListBox("xm y+8 w520 r5")
+        btnBrowse := dialog.AddButton("xm y+8 w96", "浏览… ▾")
+        btnBrowse.OnEvent("Click", ShowBrowseMenu)
+        dialog.AddButton("x+8 yp w84", "移除选中").OnEvent("Click", RemoveDir)
+        dialog.AddButton("x+8 yp w68", "清空").OnEvent("Click", ClearDirs)
+        lblScan := dialog.AddText("xm y+12 w520", "")
+        edScan := dialog.AddEdit("xm y+4 w520 r7 ReadOnly -Wrap HScroll VScroll")
+        dialog.AddButton("xm y+12 w96 Default", "保存").OnEvent("Click", OnSaveOrAdd)
+        dialog.AddButton("x+8 yp w80", "取消").OnEvent("Click", (*) => dialog.Destroy())
+        dialog.OnEvent("DropFiles", OnDropFiles)
+        dialog.OnEvent("Escape", (*) => dialog.Destroy())
+        dialog.OnEvent("Close", (*) => dialog.Destroy())
+        ; 脚本提权运行时需放行拖放消息，普通资源管理器才能把文件或目录拖进来。
+        for msg in [0x0233, 0x004A, 0x0049]
+            DllCall("user32\ChangeWindowMessageFilterEx", "Ptr", dialog.Hwnd, "UInt", msg, "UInt", 1, "Ptr", 0)
+
+        RefreshDirs() {
+            lb.Delete()
+            for d in dirs
+                lb.Add([d])
+            if dirs.Length
+                lb.Choose(1)
+            found := LayoutApps.ScanTerminalScripts(dirs)
+            lines := []
+            for title, path in found {
+                if path != ""
+                    lines.Push(title "  →  " path)
+            }
+            lblScan.Value := "当前可自动恢复 " lines.Length " 个脚本："
+            txt := ""
+            for line in lines
+                txt .= (txt = "" ? "" : "`r`n") line
+            edScan.Value := txt != "" ? txt : "（暂无可识别的脚本）"
+        }
+
+        WithNativeDialog(fn) {
+            dialog.Opt("+OwnDialogs")
+            dialog.Opt("-AlwaysOnTop")
+            if IsObject(owner)
+                owner.Opt("-AlwaysOnTop")
+            try return fn()
+            finally {
+                if IsObject(owner)
+                    owner.Opt("+AlwaysOnTop")
+                dialog.Opt("+AlwaysOnTop")
+            }
+        }
+
+        AddEntry(entry) {
+            for existing in dirs {
+                if existing = entry {
+                    ShowTip("该项已在列表中", 1500)
+                    return false
+                }
+            }
+            dirs.Push(entry)
+            RefreshDirs()
+            lb.Choose(dirs.Length)
+            return true
+        }
+
+        AddPath(raw) {
+            item := Trim(raw, ' "')
+            if item = ""
+                return false
+            if DirExist(item)
+                return AddEntry(RTrim(item, "\"))
+            if LayoutApps.ValidScript(item) {
+                if LayoutApps.ScriptTitle(item) != ""
+                    return AddEntry(item)
+                res := WithNativeDialog(() => InputBox(
+                    "未从该脚本中检测到固定标题，请输入布局预览里显示的终端标题：",
+                    "指定脚本标题", "w380 h135"))
+                if res.Result != "OK"
+                    return false
+                title := Layout.TerminalTitle(res.Value)
+                if !LayoutApps.SafeTitle(title) {
+                    ShowTip("标题不能为空、以 - 开头或包含引号、分号、反斜杠", 1500, "FF4D4F")
+                    return false
+                }
+                return AddEntry(title "=" item)
+            }
+            if RegExMatch(item, "^(.+)=([a-zA-Z]:\\.+)$", &m) {
+                title := Layout.TerminalTitle(m[1])
+                path := Trim(m[2], ' "')
+                if LayoutApps.SafeTitle(title) && LayoutApps.ValidScript(path)
+                    return AddEntry(title "=" path)
+            }
+            ShowTip("路径无效：请填写存在的目录或 .bat / .cmd / .ps1 文件", 2200, "FF4D4F")
+            return false
+        }
+
+        AddFromInput(*) {
+            if AddPath(edPath.Value)
+                edPath.Value := ""
+            edPath.Focus()
+        }
+
+        OnSaveOrAdd(*) {
+            if DllCall("GetFocus", "Ptr") = edPath.Hwnd && Trim(edPath.Value) != "" {
+                AddFromInput()
+                return
+            }
+            if Trim(edPath.Value) != "" && !AddPath(edPath.Value)
+                return
+            SaveDirs()
+        }
+
+        OnDropFiles(guiObj, ctrlObj, files, x, y) {
+            for file in files
+                AddPath(file)
+        }
+
+        PickDir() {
+            picked := WithNativeDialog(() => DirSelect("", 1, "选择终端脚本目录"))
+            if picked != ""
+                AddPath(picked)
+        }
+
+        PickFile() {
+            picked := WithNativeDialog(() => FileSelect(3, "", "选择终端脚本", "终端脚本 (*.bat; *.cmd; *.ps1)"))
+            if picked != ""
+                AddPath(picked)
+        }
+
+        ShowBrowseMenu(*) {
+            browseMenu := Menu()
+            browseMenu.Add("选择目录…", (*) => PickDir())
+            browseMenu.Add("选择脚本文件…", (*) => PickFile())
+            btnBrowse.GetPos(&bx, &by, , &bh)
+            browseMenu.Show(bx, by + bh)
+        }
+
+        RemoveDir(*) {
+            idx := lb.Value
+            if !idx
+                return
+            dirs.RemoveAt(idx)
+            RefreshDirs()
+        }
+
+        ClearDirs(*) {
+            dirs := []
+            RefreshDirs()
+        }
+
+        SaveDirs(*) {
+            try LayoutApps.SaveScriptDirs(dirs)
+            catch as err {
+                ShowTip("保存终端脚本配置失败：" err.Message, 2500, "FF4D4F")
+                return
+            }
+            dialog.Destroy()
+            ShowTip("已保存终端脚本配置 (" dirs.Length " 项)", 1500, "39C5BB")
+        }
+
+        RefreshDirs()
+        dialog.Show()
     }
 }

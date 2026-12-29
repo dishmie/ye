@@ -29,10 +29,12 @@ Windows 快捷键工具，支持键盘导航、窗口布局、截图取字和 Li
 
 布局管理中可分别开启自动打开程序、补齐 SSH 连接和最小化无关窗口。优先复用现有窗口，单个程序启动失败不影响其他窗口。
 
-- **普通程序**保存可执行文件路径，不保存参数、文档或浏览器网页。特殊路径可填入 `Config.Layout.programs`。
-- **本地终端**只自动运行 `Config.Layout.terminalScripts` 中绑定的脚本，如 `services.bat`。
+- **普通程序**保存可执行文件路径，不保存参数、文档或浏览器网页。商店应用自动识别 AppsFolder 入口。特殊路径可填入 `Config.Layout.programs`。
+- **本地终端**在「终端脚本…」添加可信目录或单个 .bat、.cmd、.ps1 文件。目录会递归扫描，跳过链接、node_modules 和 .git。同名冲突可单独添加文件指定。支持固定标题、Node 入口和 @title 注解，无固定标题时可手动绑定。恢复时脚本可能以管理员权限运行，请只添加可信路径。Config.Layout.terminalScripts 优先级最高，空值屏蔽同名标题。
 - **Windows Terminal** 记录标签标题和活动标签（`▶`）。多个同名标签优先选当前活动项，否则选第一个同名项。
 - **SSH** 在「XPipe 绑定…」中为 `用户@主机` 填写完整连接名。首次调用可能需要在 XPipe 确认。`Config.Paths.xpipe` 和 `wt` 可留空，默认先查 PATH，支持 Scoop 的 `wt.shim`。便携版可先启动 XPipe 或手动指定路径。
+
+本机路径可在 features.ini 的 [Paths] 下配置 xpipe、wt、trayIcon、fixWifi 和 hugoBlog，优先于 Config.Paths。终端脚本列表由布局管理器保存到 [Layout] 的 ScriptDirs。
 
 布局保存在本机 `layouts.ini`，快捷键开关、面板偏好和 XPipe 绑定保存在 `features.ini`。
 

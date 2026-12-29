@@ -9,6 +9,10 @@
 #Include ..\lib\LayoutApps.ahk
 #Include ..\modules\Layout.ahk
 
+class Features {
+    static path := A_Temp "\ye-features-test-" DllCall("GetCurrentProcessId") ".ini"
+}
+
 class TestLayout extends Layout {
     static iniPath := A_Temp "\ye-layout-" DllCall("GetCurrentProcessId") ".ini"
     static windows := []
@@ -36,39 +40,129 @@ class MockLayoutApps extends LayoutApps {
 }
 
 TestApps() {
-    chrome := {exe: "chrome.exe", cls: "Chrome_WidgetWin_1", instance: "", program: ""}
-    failed := chrome.Clone(), failed.exe := "failed.exe"
-    slow := chrome.Clone(), slow.exe := "slow.exe"
-    menu := Terminal("10:11", "本地服务")
-    ssh := Terminal("20:21", "root@vm-a")
-    db := Terminal("30:31", "MariaDB-3306")
-    entries := [failed, slow, menu, chrome, ssh, db]
-    remote := ssh.Clone(), remote.hwnd := 100
-    avail := [remote]
-    matches := Layout.MatchWindows(entries, avail)
-    pending := MockLayoutApps.StartMissing(entries, matches, avail)
-    Check(MockLayoutApps.calls.Length = 4 && pending.Count = 3, "continue after throw, skip unbound terminals")
-    browser := chrome.Clone(), browser.hwnd := 101, browser.used := false
-    dashboard := Terminal("40:41", "本地服务 [menu-234]")
-    dashboard.hwnd := 102, dashboard.used := false
-    MockLayoutApps.windows := [browser, dashboard]
-    MockLayoutApps.Wait(pending, matches, avail, A_TickCount)
-    Check(pending.Count = 1 && pending.Has(2), "timeout isolated")
-    Check(matches[3] = dashboard && matches[4] = browser && matches[5] = remote, "preserve other slots")
-    Check(!MockLayoutApps.StartMissing([menu, chrome], Map(1, dashboard, 2, browser), []).Count, "do not relaunch")
-    Check(MockLayoutApps.calls.Length = 4, "no duplicate launches")
-    Check(!LayoutApps.ValidPath("other.exe", A_AhkPath), "snapshot executable must match")
-    Check(LayoutApps.SavedPath(ssh) = "", "never relaunch a generic terminal")
-    if !A_IsCompiled {
-        SplitPath(A_AhkPath, &exe)
-        app := Terminal("", "")
-        app.exe := exe, app.cls := "AutoHotkey", app.hwnd := A_ScriptHwnd
-        TestLayout.windows := [app]
-        DetectHiddenWindows(true)
-        try TestLayout.Save("app")
-        finally DetectHiddenWindows(false)
-        saved := TestLayout.ReadEntries("app")[1]
-        Check(saved.program = A_AhkPath && LayoutApps.Resolve(saved, {}) = A_AhkPath, "executable path round trip")
+    tmpBat := A_Temp "\ye-menu-" DllCall("GetCurrentProcessId") ".bat"
+    FileAppend("@echo off`ntitle 本地服务`n", tmpBat, "UTF-8")
+    origScripts := Config.Layout.terminalScripts
+    Config.Layout.terminalScripts := Map("本地服务", tmpBat)
+    try {
+        chrome := {exe: "chrome.exe", cls: "Chrome_WidgetWin_1", instance: "", program: ""}
+        failed := chrome.Clone(), failed.exe := "failed.exe"
+        slow := chrome.Clone(), slow.exe := "slow.exe"
+        menu := Terminal("10:11", "本地服务")
+        ssh := Terminal("20:21", "root@vm-a")
+        db := Terminal("30:31", "MariaDB-3306")
+        entries := [failed, slow, menu, chrome, ssh, db]
+        remote := ssh.Clone(), remote.hwnd := 100
+        avail := [remote]
+        matches := Layout.MatchWindows(entries, avail)
+        pending := MockLayoutApps.StartMissing(entries, matches, avail)
+        Check(MockLayoutApps.calls.Length = 4 && pending.Count = 3, "continue after throw, skip unbound terminals")
+        browser := chrome.Clone(), browser.hwnd := 101, browser.used := false
+        dashboard := Terminal("40:41", "本地服务 [menu-234]")
+        dashboard.hwnd := 102, dashboard.used := false
+        MockLayoutApps.windows := [browser, dashboard]
+        MockLayoutApps.Wait(pending, matches, avail, A_TickCount)
+        Check(pending.Count = 1 && pending.Has(2), "timeout isolated")
+        Check(matches[3] = dashboard && matches[4] = browser && matches[5] = remote, "preserve other slots")
+        Check(!MockLayoutApps.StartMissing([menu, chrome], Map(1, dashboard, 2, browser), []).Count, "do not relaunch")
+        Check(MockLayoutApps.calls.Length = 4, "no duplicate launches")
+        Check(!LayoutApps.ValidPath("other.exe", A_AhkPath), "snapshot executable must match")
+        Check(LayoutApps.SavedPath(ssh) = "", "never relaunch a generic terminal")
+        if !A_IsCompiled {
+            SplitPath(A_AhkPath, &exe)
+            app := Terminal("", "")
+            app.exe := exe, app.cls := "AutoHotkey", app.hwnd := A_ScriptHwnd
+            TestLayout.windows := [app]
+            DetectHiddenWindows(true)
+            try TestLayout.Save("app")
+            finally DetectHiddenWindows(false)
+            saved := TestLayout.ReadEntries("app")[1]
+            Check(saved.program = A_AhkPath && LayoutApps.Resolve(saved, {}) = A_AhkPath, "executable path round trip")
+        }
+    } finally {
+        Config.Layout.terminalScripts := origScripts
+        try FileDelete(tmpBat)
+    }
+    TestScriptDiscovery()
+}
+
+TestScriptDiscovery() {
+    root := A_Temp "\ye-scripts-" DllCall("GetCurrentProcessId")
+    DirCreate(root "\sub")
+    origDirs := Config.Layout.terminalScriptDirs
+    origMap := Config.Layout.terminalScripts
+    try {
+        FileAppend("@echo off`ntitle Alpha Panel`n", root "\alpha.bat", "UTF-8")
+        FileAppend("@echo off`nif /i `"%~1`"==`"managed`" goto m`nexit /b`n:m`ntitle SubOnly`n", root "\subonly.bat", "UTF-8")
+        FileAppend("@echo off`ntitle !DYNAMIC!`n", root "\dyn.cmd", "UTF-8")
+        FileAppend("@echo off`nnode `"%~dp0sub\app.mjs`" %*`n", root "\panel.bat", "UTF-8")
+        FileAppend("enableShortcuts({ title: '节点面板', keys: 'jk' })`n", root "\sub\app.mjs", "UTF-8")
+        FileAppend("$Host.UI.RawUI.WindowTitle = 'PS面板'`n", root "\ps_panel.ps1", "UTF-8")
+        FileAppend("[Console]::Title = `"PS控制台`"`n", root "\ps_console.ps1", "UTF-8")
+        FileAppend("$Host.UI.RawUI.WindowTitle = `"$dyn`"`n", root "\ps_dyn.ps1", "UTF-8")
+        FileAppend("# @title 注解PS`nWrite-Host hi`n", root "\ps_annot.ps1", "UTF-8")
+        FileAppend(":: @title 注解BAT`necho hi`n", root "\bat_annot.bat", "UTF-8")
+        FileAppend("@echo off`ntitle DupTitle`n", root "\dup1.bat", "UTF-8")
+        FileAppend("@echo off`ntitle DupTitle`n", root "\sub\dup2.bat", "UTF-8")
+        FileAppend("@echo off`necho no title`n", root "\notitle.bat", "UTF-8")
+
+        Config.Layout.terminalScriptDirs := [root]
+        Config.Layout.terminalScripts := Map("Alpha Panel", "", "手动覆盖", root "\bat_annot.bat")
+        cache := {}
+        Check(LayoutApps.ResolveTerminalScript("Alpha Panel", cache) = "", "manual empty disables scan")
+        Check(LayoutApps.ResolveTerminalScript("手动覆盖", cache) = root "\bat_annot.bat", "manual override wins")
+        Check(LayoutApps.ResolveTerminalScript("节点面板", cache) = root "\panel.bat", "node enableShortcuts discovery")
+        Check(LayoutApps.ResolveTerminalScript("PS面板", cache) = root "\ps_panel.ps1", "ps1 WindowTitle discovery")
+        Check(LayoutApps.ResolveTerminalScript("PS控制台", cache) = root "\ps_console.ps1", "ps1 Console::Title discovery")
+        Check(LayoutApps.ResolveTerminalScript("注解PS", cache) = root "\ps_annot.ps1", "ps1 @title comment discovery")
+        Check(LayoutApps.ResolveTerminalScript("注解BAT", cache) = root "\bat_annot.bat", "bat @title comment discovery")
+        Check(LayoutApps.ResolveTerminalScript("SubOnly", cache) = "", "skip title after exit/label")
+        Check(LayoutApps.ResolveTerminalScript("DupTitle", cache) = "", "skip conflicting duplicate titles")
+        Check(LayoutApps.ResolveTerminalScript("!DYNAMIC!", cache) = "", "skip dynamic cmd title")
+        Check(LayoutApps.ResolveTerminalScript("$dyn", cache) = "", "skip dynamic ps1 title")
+
+        Check(LayoutApps.ResolveTerminalScript("ALPHA PANEL", cache) = "", "case insensitive block")
+        Check(LayoutApps.WithinRoot(root "\sub\dup2.bat", root), "normal child accepted")
+        Check(!LayoutApps.WithinRoot(root "\alpha.bat", root "\sub"), "reject outside directory")
+        FileAppend("$Host.UI.RawUI.WindowTitle = 'Dev' + $env:COMPUTERNAME", root "\concat.ps1", "UTF-8")
+        Check(LayoutApps.ScriptTitle(root "\concat.ps1") = "", "reject concatenated PowerShell title")
+        FileAppend("process.title = 'Dev' + suffix", root "\concat.js", "UTF-8")
+        Check(LayoutApps.NodeTitle(root "\concat.js") = "", "reject concatenated Node title")
+        IniWrite(root "|" root "\sub", Features.path, "Layout", "ScriptDirs")
+        Check(LayoutApps.ScriptDirs().Length = 2, "legacy settings")
+        alias := "build | test=%7C"
+        item := alias "=" root "\notitle.bat"
+        LayoutApps.SaveScriptDirs([root, item])
+        dirs := LayoutApps.ScriptDirs()
+        Check(dirs.Length = 2 && dirs[2] == item, "settings round trip")
+        cache := {}
+        script := LayoutApps.ResolveTerminalScript(alias, cache)
+        Check(script = root "\notitle.bat", "manual title binding")
+        Check(InStr(LayoutApps.TerminalCommand("wt.exe", script, cache), '--suppressApplicationTitle --title "' alias '"'), "force alias")
+        script := LayoutApps.ResolveTerminalScript("节点面板", cache)
+        Check(InStr(LayoutApps.TerminalCommand("wt.exe", script, cache), "--useApplicationTitle"), "no stale alias")
+        Check(!LayoutApps.SafeTitle('bad"title') && !LayoutApps.SafeTitle("bad;title"), "reject invalid title")
+        LayoutApps.SaveScriptDirs([])
+        Check(!LayoutApps.ScriptDirs().Length, "empty settings override defaults")
+
+        direct := LayoutApps.ScanTerminalScripts([root, root "\dup1.bat", "自定义=标题=" root "\notitle.bat"])
+        Check(direct["DupTitle"] = root "\dup1.bat", "direct script file overrides directory conflict")
+        Check(direct["自定义=标题"] = root "\notitle.bat", "explicit title=path supports equals in title")
+
+        psCmd := LayoutApps.TerminalCommand("wt.exe", root "\ps_panel.ps1", {powershell: "C:\pwsh.exe"})
+        Check(InStr(psCmd, '-ExecutionPolicy Bypass -File "' root '\ps_panel.ps1"') && InStr(psCmd, '"C:\pwsh.exe"'), "ps1 launch command")
+        batCmd := LayoutApps.TerminalCommand("wt.exe", root "\panel.bat", {})
+        Check(InStr(batCmd, '/d /c "panel.bat"'), "bat launch command")
+
+        Check(LayoutApps.ValidAppsFolder("shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App"), "valid AppsFolder AUMID")
+        Check(!LayoutApps.ValidAppsFolder("shell:AppsFolder\bad;cmd!App"), "reject unsafe AppsFolder")
+        uwp := {exe: "ChatGPT.exe", cls: "Chrome_WidgetWin_1", program: "shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App"}
+        Check(LayoutApps.Resolve(uwp, {}) = uwp.program, "saved AppsFolder round trip")
+    } finally {
+        Config.Layout.terminalScriptDirs := origDirs
+        Config.Layout.terminalScripts := origMap
+        try FileDelete(Features.path)
+        try DirDelete(root, true)
     }
 }
 

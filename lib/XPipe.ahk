@@ -130,8 +130,9 @@ class XPipe {
     }
 
     static ResolveWT() {
-        paths := Config.Paths.wt != "" ? [Config.Paths.wt] : this.PathCandidates("wt.exe")
-        if Config.Paths.wt = "" {
+        configured := Config.Path("wt")
+        paths := configured != "" ? [configured] : this.PathCandidates("wt.exe")
+        if configured = "" {
             if pid := ProcessExist("WindowsTerminal.exe") {
                 try {
                     SplitPath(ProcessGetPath(pid), , &folder)
@@ -159,8 +160,9 @@ class XPipe {
     }
 
     static ResolveCli() {
-        if Config.Paths.xpipe != ""
-            return Config.Paths.xpipe
+        configured := Config.Path("xpipe")
+        if configured != ""
+            return configured
         candidates := this.PathCandidates("xpipe.exe")
         if pid := ProcessExist("xpiped.exe") {
             try {

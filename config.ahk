@@ -79,9 +79,12 @@ class Config {
         minimizeOthersOnSwitch: true,  ; 恢复布局时自动最小化无关窗口 (一键清场)
         openMissingApps: true,
         launchTimeoutMs: 8000,         ; 所有缺失程序共用一次等待
-        ; 可指定启动入口。普通程序的键用小写 exe 名，终端脚本用布局预览里的标题。
-        programs: Map("chatgpt.exe", "shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App"),
-        terminalScripts: Map("本地服务", "D:\yang\cao\shell\services.bat")
+        ; 可选：手动覆盖少数特殊程序的启动入口（普通程序与商店/MSIX 应用默认自动识别）。
+        programs: Map(),
+        ; 仅作默认初始值；各台电脑的实际脚本目录/文件在布局管理「终端脚本…」里配置（存本机 features.ini）。
+        terminalScriptDirs: [],
+        ; 手动绑定优先于自动扫描（可覆盖，设为 "" 可屏蔽对应标题）。
+        terminalScripts: Map()
     }
 
     ; --- 导航/鼠标/窗口 ---
@@ -108,11 +111,20 @@ class Config {
     }
 
     ; --- 路径 ---
+    ; 优先读取本机 features.ini 的 [Paths] 段（不进 Git），此处留空作为回退。
     static Paths := {
-        xpipe:     "",  ; 留空自动查找，也可指定 xpipe.exe 的完整路径
-        wt:        "",  ; 留空自动查找，也可指定 wt.exe 的完整路径
-        trayIcon:  "d:\yangbalu\ico\eden\ye.ico",
-        fixWifi:   "D:\yangbalu\cao\shell\fix_wifi.bat",
-        hugoBlog:  "D:\emacs-30.1\Org\blog"
+        xpipe:     "",  ; 留空自动查找，也可在 features.ini [Paths] 指定 xpipe
+        wt:        "",  ; 留空自动查找，也可在 features.ini [Paths] 指定 wt
+        trayIcon:  "",  ; 本机托盘图标路径（features.ini [Paths] trayIcon）
+        fixWifi:   "",  ; 本机网络修复脚本（features.ini [Paths] fixWifi）
+        hugoBlog:  ""   ; 本机 Hugo 博客目录（features.ini [Paths] hugoBlog）
+    }
+
+    static Path(name) {
+        ini := A_ScriptDir "\features.ini"
+        val := FileExist(ini) ? Trim(IniRead(ini, "Paths", name, ""), ' "') : ""
+        if val != ""
+            return val
+        return this.Paths.HasOwnProp(name) ? this.Paths.%name% : ""
     }
 }

@@ -80,16 +80,26 @@ class Basic {
     ; barrierc, 拿它推断 ye.ahk 的行为会得出完全错误的结论。
     ; --------------------------------------------------------------------------
     static NewHugoPost() {
+        blog := Config.Path("hugoBlog")
+        if !blog || !DirExist(blog) {
+            ShowTip("请先在 features.ini [Paths] 配置 hugoBlog 目录", 2500, "FF4D4F")
+            return
+        }
         res := InputBox("请输入 posts 下的子文件夹名称：", "新建 Hugo 博文")
         if (res.Result != "OK" || res.Value = "")
             return
         Run 'cmd.exe /c "hugo new posts/' res.Value '/index.md && pause"'
-          , Config.Paths.hugoBlog
+          , blog
     }
 
     static FixWifi() {
+        script := Config.Path("fixWifi")
+        if !script || !FileExist(script) {
+            ShowTip("请先在 features.ini [Paths] 配置 fixWifi 脚本路径", 2500, "FF4D4F")
+            return
+        }
         try {
-            Run '*RunAs "' Config.Paths.fixWifi '"', , "Hide"
+            Run '*RunAs "' script '"', , "Hide"
             TrayTip("正在尝试重置 AX211 网卡...", "网络修复", 1)
         } catch as e {
             ShowTip("网络修复启动失败: " e.Message, 3000)
