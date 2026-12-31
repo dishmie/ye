@@ -59,7 +59,9 @@ class XPipe {
         return best
     }
 
-    static Complete(entries, avail, matches, path) {
+    static Complete(entries, avail, matches, path, power := false) {
+        if power
+            this.WatchUpdate(!this.SavedMain(entries))
         opened := 0, unbound := 0, failure := ""
         for i, e in entries {
             titles := this.Titles(e)
@@ -83,7 +85,7 @@ class XPipe {
             }
             if !jobs.Length
                 continue
-            try fresh := this.Launch(w, jobs)
+            try fresh := this.Launch(w, jobs, power)
             catch as err {
                 failure := "，SSH 补齐失败：" err.Message
                 continue
@@ -184,13 +186,112 @@ class XPipe {
         return ""
     }
 
-    static Launch(w, jobs) {
+    static Buttons(hwnd) {
+        static uia := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
+        static condition := TerminalTabs.TypeCondition(uia, 50000)
+        ComCall(6, uia, "Ptr", hwnd, "Ptr*", &ptr := 0)
+        root := ComValue(13, ptr)
+        ComCall(6, root, "Int", 4, "Ptr", ComObjValue(condition), "Ptr*", &ptr := 0)
+        items := ComValue(13, ptr)
+        ComCall(3, items, "Int*", &count := 0)
+        buttons := Map()
+        loop count {
+            ComCall(4, items, "Int", A_Index - 1, "Ptr*", &ptr := 0)
+            item := ComValue(13, ptr)
+            ComCall(23, item, "Ptr*", &name := 0)
+            try label := name ? StrGet(name) : ""
+            finally DllCall("oleaut32\SysFreeString", "Ptr", name)
+            if label != ""
+                buttons[label] := buttons.Has(label) ? 0 : item
+        }
+        return buttons
+    }
+
+    static UpdateButton(buttons) {
+        if buttons.Has("查看更新")
+            return buttons.Get("忽略", 0)
+        if buttons.Has("View update") || buttons.Has("View Update")
+            return buttons.Get("Ignore", 0)
+        return 0
+    }
+
+    static SavedMain(entries) {
+        for e in entries
+            if e.exe = "xpiped.exe"
+                return true
+        return false
+    }
+
+    static MainReady(buttons) {
+        return (buttons.Has("连接") && buttons.Has("设置"))
+            || (buttons.Has("Connections") && buttons.Has("Settings"))
+    }
+
+    static HandleStartup(state) {
+        ; 标题中的可更新版本在关闭弹窗后仍然存在，只认同窗的两个按钮。
+        old := A_DetectHiddenWindows
+        DetectHiddenWindows true
+        try {
+            for hwnd in WinGetList("ahk_exe xpiped.exe") {
+                title := WinGetTitle(hwnd)
+                if !RegExMatch(title, "i)^(XPipe\b|更新可安装|Update available)")
+                    continue
+                buttons := this.Buttons(hwnd)
+                if !state.ignored && (button := this.UpdateButton(buttons)) {
+                    ComCall(16, button, "Int", 10000, "Ptr*", &ptr := 0)
+                    if !ptr
+                        return false
+                    ComCall(3, ComValue(13, ptr)) ; Invoke，不切焦点、不发送按键
+                    state.ignored := true
+                    ; 更新关闭后 JavaFX 仍可能重新显示主窗口，下一轮再收起。
+                    return false
+                }
+                if !RegExMatch(title, "i)^XPipe\b") || !this.MainReady(buttons)
+                    continue
+                if state.background && (WinGetStyle(hwnd) & 0x10000000) && WinGetMinMax(hwnd) != -1 {
+                    if this.updateTimer != state.timer
+                        return true
+                    ; SW_SHOWMINNOACTIVE：不关闭后台服务，不激活别的窗口。
+                    DllCall("user32\ShowWindowAsync", "Ptr", hwnd, "Int", 7)
+                }
+                return true
+            }
+        } finally DetectHiddenWindows old
+        return false
+    }
+
+    static updateTimer := 0
+    static StopWatch() {
+        if this.updateTimer
+            SetTimer(this.updateTimer, 0)
+        this.updateTimer := 0
+    }
+
+    static WatchUpdate(background := true) {
+        this.StopWatch()
+        state := {deadline: A_TickCount + 30000, ignored: false, background: background}
+        this.updateTimer := ObjBindMethod(this, "CheckUpdate", state)
+        SetTimer(this.updateTimer, 600)
+    }
+
+    static CheckUpdate(state) {
+        timer := this.updateTimer
+        state.timer := timer
+        done := A_TickCount >= state.deadline
+        if !done
+            try done := this.HandleStartup(state)
+        state.timer := 0
+        if done && timer && timer = this.updateTimer
+            this.StopWatch()
+    }
+
+    static Launch(w, jobs, power := false) {
         cli := this.ResolveCli()
         wt := this.ResolveWT()
         if !FileExist(cli) || !FileExist(wt)
             throw Error("请检查 config.ahk 中的 xpipe 和 wt 路径")
-        ; xpipe launch 会按需启动守护进程。冷启动时先启动一次，避免多个标签并发启动。
-        if !ProcessExist("xpiped.exe") {
+        ; power 由 xpipe launch 自行冷启动，避免与 daemon start 争用数据目录。
+        if !power && !ProcessExist("xpiped.exe") {
             Run('"' cli '" daemon start', , "Hide")
             if !ProcessWait("xpiped.exe", 8)
                 throw Error("XPipe 启动超时")

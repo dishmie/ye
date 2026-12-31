@@ -6,6 +6,7 @@
 #Include ..\config.ahk
 #Include ..\lib\TerminalTabs.ahk
 #Include ..\lib\XPipe.ahk
+#Include ..\lib\NavicatQuery.ahk
 #Include ..\lib\LayoutApps.ahk
 #Include ..\modules\Layout.ahk
 
@@ -19,7 +20,48 @@ class TestLayout extends Layout {
     static CaptureVisibleWindows() => this.windows
 }
 
-ShowTip(*) => 0
+#Include ..\lib\Util.ahk
+class Osd {
+    static ShowText(*) => 0
+    static RaiseOverlays() => 0
+}
+
+class WatchTest extends Layout {
+    static events := 0
+    static ticks := 0
+    static OnBrowserEvent(event, hwnd, *) {
+        if event = 12345
+            this.events++
+    }
+    static ApplyReady(job, launching) => 0
+    static ResumeRestore() {
+        this.ticks++
+    }
+}
+
+TestWatch() {
+    msg := ShellEventMessage()
+    Check(msg != 0, "register shell events")
+    wx := {exe:"WeChatAppEx.exe", cls:"Chrome_WidgetWin_0", instance:""}
+    loop 100 {
+        job := {pending:Map(1,wx)}
+        WatchTest.BeginRestore(job)
+        if A_Index < 100
+            SetTimer(job.timer, -500)
+    }
+    wx.cls := "NoSuchBrowserClass"
+    job.matches := Map(), job.avail := [], job.deadline := A_TickCount - 1
+    job.pending[2] := {exe:"ye-no-such-app.exe", cls:"missing", instance:""}
+    WatchTest.UpdateRestore(job)
+    Check(job.pending.Count = 1 && job.pending.Has(1), "expired app removed while waiting for link")
+    PostMessage(msg, 12345, 0,, A_ScriptHwnd)
+    Sleep 600
+    Check(WatchTest.events = 1 && !WatchTest.ticks, "single listener, old timers cancelled")
+    WatchTest.StopRestore()
+    PostMessage(msg, 12345, 0,, A_ScriptHwnd)
+    Sleep 50
+    Check(WatchTest.events = 1 && !WatchTest.activeRestore, "listener removed")
+}
 
 class MockLayoutApps extends LayoutApps {
     static calls := []
@@ -51,6 +93,10 @@ TestApps() {
         menu := Terminal("10:11", "本地服务")
         ssh := Terminal("20:21", "root@vm-a")
         db := Terminal("30:31", "MariaDB-3306")
+        nav := {exe: "navicat.exe"}
+        early := MockLayoutApps.StartMissing([ssh, nav], Map(), [], true)
+        Check(early.Count = 1 && early[2] = nav && MockLayoutApps.calls.Length = 1, "start Navicat independently, reserve SSH for XPipe")
+        MockLayoutApps.calls := []
         entries := [failed, slow, menu, chrome, ssh, db]
         remote := ssh.Clone(), remote.hwnd := 100
         avail := [remote]
@@ -61,11 +107,35 @@ TestApps() {
         dashboard := Terminal("40:41", "本地服务 [menu-234]")
         dashboard.hwnd := 102, dashboard.used := false
         MockLayoutApps.windows := [browser, dashboard]
-        MockLayoutApps.Wait(pending, matches, avail, A_TickCount)
-        Check(pending.Count = 1 && pending.Has(2), "timeout isolated")
+        MockLayoutApps.Poll(pending, matches, avail)
+        Check(pending.Count = 1 && pending.Has(2), "fast windows ready while slow app pending")
         Check(matches[3] = dashboard && matches[4] = browser && matches[5] = remote, "preserve other slots")
         Check(!MockLayoutApps.StartMissing([menu, chrome], Map(1, dashboard, 2, browser), []).Count, "do not relaunch")
         Check(MockLayoutApps.calls.Length = 4, "no duplicate launches")
+        wx := chrome.Clone(), wx.exe := "WeChatAppEx.exe", wx.cls := "Chrome_WidgetWin_0"
+        pending := MockLayoutApps.StartMissing([wx], Map(), [])
+        Check(pending.Count = 1 && MockLayoutApps.calls.Length = 4, "wait for WeChat link without running helper")
+        main := {exe:"Weixin.exe", cls:"Qt", instance:"", title:"微信", hwnd:105}
+        moments := main.Clone(), moments.title := "朋友圈", moments.hwnd := 106
+        login := main.Clone(), login.title := ""
+        pair := [moments, main]
+        found := Layout.MatchWindows(pair, [login, main])
+        Check(found.Count = 1 && found[2] = main, "reserve WeChat main window")
+        waiting := MockLayoutApps.StartMissing(pair, found, [main])
+        Check(waiting.Has(1) && MockLayoutApps.calls.Length = 4, "never launch WeChat for Moments")
+        moments.used := false
+        MockLayoutApps.windows := [moments]
+        MockLayoutApps.Poll(waiting, found, [])
+        Check(!waiting.Count && found[1] = moments, "late Moments window")
+        other := wx.Clone(), other.hwnd := 103, other.used := false, other.cls := "other"
+        MockLayoutApps.windows := [other]
+        links := Map()
+        MockLayoutApps.Poll(pending, links, [])
+        Check(pending.Count = 1, "ignore unrelated helper window")
+        link := wx.Clone(), link.hwnd := 104, link.used := false
+        MockLayoutApps.windows.Push(link)
+        MockLayoutApps.Poll(pending, links, [])
+        Check(!pending.Count && links[1] = link, "match later WeChat browser")
         Check(!LayoutApps.ValidPath("other.exe", A_AhkPath), "snapshot executable must match")
         Check(LayoutApps.SavedPath(ssh) = "", "never relaunch a generic terminal")
         if !A_IsCompiled {
@@ -166,10 +236,38 @@ TestScriptDiscovery() {
     }
 }
 
+class StartupTest extends XPipe {
+    static probes := 0
+    static HandleStartup(state) => ++this.probes >= 2
+}
+
+TestStartup() {
+    Check(!XPipe.UpdateButton(Map("忽略", 1)), "do not touch unrelated dialogs")
+    Check(XPipe.UpdateButton(Map("忽略", 2, "查看更新", 3)) = 2, "only invoke ignore")
+    Check(!XPipe.UpdateButton(Map("忽略", 0, "查看更新", 3)), "skip ambiguous ignore")
+    Check(!XPipe.SavedMain([{exe:"WindowsTerminal.exe"}, {exe:"navicat.exe"}]), "power excludes XPipe")
+    Check(XPipe.SavedMain([{exe:"xpiped.exe"}]), "preserve saved XPipe main")
+    Check(!XPipe.MainReady(Map("忽略", 1, "查看更新", 1)), "leave dialog alone")
+    Check(XPipe.MainReady(Map("连接", 1, "设置", 1)), "recognize loaded main window")
+    StartupTest.WatchUpdate()
+    first := StartupTest.updateTimer
+    StartupTest.WatchUpdate()
+    Check(first != StartupTest.updateTimer && !StartupTest.probes, "replace watcher without waiting")
+    StartupTest.updateTimer.Call()
+    Check(!!StartupTest.updateTimer, "keep watching until popup appears")
+    StartupTest.updateTimer.Call()
+    Check(!StartupTest.updateTimer && StartupTest.probes = 2, "stop after ignore")
+    StartupTest.WatchUpdate()
+    StartupTest.CheckUpdate({deadline: 0})
+    Check(!StartupTest.updateTimer && StartupTest.probes = 2, "stop on timeout")
+}
+
 class MockXPipe extends XPipe {
     static calls := []
-    static Launch(w, jobs) {
-        this.calls.Push({target: w, jobs: jobs})
+    static watches := 0
+    static WatchUpdate(background) => this.watches++
+    static Launch(w, jobs, power := false) {
+        this.calls.Push({target: w, jobs: jobs, power: power})
         result := w ? w.Clone() : Terminal("80:81", jobs[1].title)
         result.tabs := w ? w.tabs.Clone() : []
         for job in jobs
@@ -188,14 +286,16 @@ TestReconnect(saved, path) {
     a := saved.tabs[1], b := saved.tabs[2]
     db := Terminal("81:82", "MariaDB-3306")
     m := Layout.MatchWindows([saved], [db])
-    MockXPipe.Complete([saved], [db], m, path)
+    MockXPipe.Complete([saved], [db], m, path, true)
     call := MockXPipe.calls[1]
+    Check(call.power && MockXPipe.watches = 1, "launch power with background watcher")
     Check(!call.target && call.jobs.Length = 2 && !db.used, "create separate window")
     Check(call.jobs[1].name = "group/alpha" && call.jobs[2].name = "beta prod", "saved tab order")
     cmd := XPipe.Command("wt.exe", "C:\Program Files\xpipe.exe", false, call.jobs)
     Check(InStr(cmd, "-w new") && InStr(cmd, '; new-tab ') && InStr(cmd, 'launch "beta prod"'), "quoted batch")
     window := m[1]
-    MockXPipe.Complete([saved], [window], m, path)
+    MockXPipe.Complete([saved], [window], m, path, true)
+    Check(MockXPipe.watches = 2, "watch even with existing SSH tabs")
     Check(MockXPipe.calls.Length = 1, "idempotent restore")
     window.tabs := [a, a]
     MockXPipe.Complete([saved], [window], m, path)
@@ -230,7 +330,20 @@ Check(ok, label) {
 }
 
 try {
+    cap := "故障重启 @power (power_prod) - 查询"
+    Check(NavicatQuery.Caption(cap " - Navicat Premium") == cap, "query caption")
+    Check(!NavicatQuery.Caption("Navicat Premium"), "objects page")
+    Check(!NavicatQuery.Caption("表 @power (power_prod) - 表 - Navicat Premium"), "ignore tables")
+    nav := Terminal("", cap)
+    nav.exe := "navicat.exe", nav.cls := "TNavicatMainForm"
+    TestLayout.windows := [nav]
+    TestLayout.Save("nav")
+    savedNav := TestLayout.ReadEntries("nav")[1]
+    Check(savedNav.title == cap && savedNav.instance = "", "Navicat query round trip")
+    Check(!Layout.PickMatchingWindow([{exe:nav.exe,cls:"dialog",used:false}],savedNav), "ignore Navicat dialogs")
+    TestStartup()
     TestApps()
+    TestWatch()
     localMenu := Terminal("10:11", "本地服务 [menu-25136]")
     ssh := Terminal("20:21", "root@vm-a:~")
     db := Terminal("10:12", "MariaDB-3306")

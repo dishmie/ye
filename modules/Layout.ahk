@@ -35,13 +35,14 @@ class Layout {
         "SysShadow", true
     )
 
+    static activeRestore := 0
     static restoreOnSwitch := false
     static reconnectSSH := false
     static openMissingApps := Config.Layout.openMissingApps
     static minimizeOthers := Config.Layout.minimizeOthersOnSwitch
 
     static Start() {
-        OnExit((*) => this.RememberSelection())
+        OnExit((*) => (this.StopRestore(), this.RememberSelection()))
         ; 大写键先按时 Alt 被 Nav 拦截，反过来时系统仍能看到 Alt。
         for key in ["o", "!o"]
             Features.Bind("Layout.Manager", key, (*) => this.OpenFromChord(), (*) => Nav.HasAltChord())
@@ -212,6 +213,14 @@ class Layout {
             w.instance := WinGetPID(hwnd) ":" hwnd
             w.title := this.TerminalTitle(WinGetTitle(hwnd))
         }
+        if w.exe = "navicat.exe" && w.cls = "TNavicatMainForm"
+            w.title := NavicatQuery.Caption(WinGetTitle(hwnd))
+        if w.exe = "Weixin.exe" {
+            title := WinGetTitle(hwnd)
+            ; 登录框也叫“微信”，但没有可调整大小的边框。
+            if title = "朋友圈" || (title = "微信" && (WinGetStyle(hwnd) & 0x40000))
+                w.title := title
+        }
         ; UIA 不可用时仍能保存和恢复窗口。
         if readTabs && w.exe = "WindowsTerminal.exe" {
             try {
@@ -350,7 +359,7 @@ class Layout {
         section := "count=" wins.Length
         for i, w in wins {
             val := w.exe "|" w.cls "|" w.mon "|" w.rx "|" w.ry "|" w.rw "|" w.rh "|" w.minmax "|" w.topmost "|" w.alpha
-            if w.instance != ""
+            if w.instance != "" || ((w.exe = "Weixin.exe" || w.exe = "navicat.exe") && w.title != "")
                 val .= "|" w.instance "|" w.title
             section .= "`nw" i "=" val
             program := LayoutApps.SavedPath(w)
@@ -402,6 +411,8 @@ class Layout {
             return 0
         }
 
+        this.StopRestore()
+        XPipe.StopWatch()
         readTabs := false
         for e in entries
             if e.exe = "WindowsTerminal.exe" && e.title != ""
@@ -414,30 +425,143 @@ class Layout {
             try avail.Push(this.WindowInfo(hwnd, readTabs))
         }
 
-        monCount := MonitorGetCount()
-        plan := []
         matches := this.MatchWindows(entries, avail)
         sshNote := ""
+        power := name = "power" && readTabs && this.reconnectSSH
+        pending := Map()
+        ; 先异步发起普通程序，终端创建和标签检测期间 Navicat 已在启动。
+        if power && this.openMissingApps
+            pending := LayoutApps.StartMissing(entries, matches, avail, true)
         if readTabs && this.reconnectSSH {
-            try sshNote := XPipe.Complete(entries, avail, matches, Features.path)
+            try sshNote := XPipe.Complete(entries, avail, matches, Features.path, power)
             catch as err
                 sshNote := "，SSH 补齐失败：" err.Message
         }
-        if this.openMissingApps && matches.Count < entries.Length {
+        if !power && this.openMissingApps && matches.Count < entries.Length
             pending := LayoutApps.StartMissing(entries, matches, avail)
-            if pending.Count {
-                ShowTip("正在打开 " pending.Count " 个程序…", 1200)
-                LayoutApps.Wait(pending, matches, avail, A_TickCount + Config.Layout.launchTimeoutMs)
+        job := {name: name, entries: entries, matches: matches, pending: pending, avail: avail,
+            minimize: minimizeOthers, ssh: sshNote, deadline: A_TickCount + Config.Layout.launchTimeoutMs,
+            placed: -1, missedTabs: 0, missedQuery: "", processed: Map()}
+        this.BeginRestore(job)
+        return this.UpdateRestore(job)
+    }
+
+    static WaitForWeChat(e) => e.exe = "WeChatAppEx.exe" || e.exe = "Weixin.exe"
+
+    static WeChatHint(pending) {
+        targets := ""
+        for i, e in pending {
+            label := e.exe = "WeChatAppEx.exe" ? "微信链接" : (e.title = "" ? "微信" : e.title)
+            if !InStr(targets, label)
+                targets .= (targets = "" ? "" : "、") label
+        }
+        return "打开" targets "后自动归位"
+    }
+
+    static BeginRestore(job) {
+        this.StopRestore()
+        ; 回调不捕获 job，避免循环引用。
+        job.timer := ObjBindMethod(this, "ResumeRestore")
+        job.listener := 0
+        job.retries := 0
+        this.activeRestore := job
+        for i, e in job.pending.Clone() {
+            if !this.WaitForWeChat(e)
+                continue
+            if !(msg := ShellEventMessage()) {
+                job.pending.Delete(i)
+                continue
+            }
+            job.listener := ObjBindMethod(this, "OnBrowserEvent")
+            OnMessage(msg, job.listener)
+            break
+        }
+    }
+
+    static StopRestore() {
+        if job := this.activeRestore {
+            this.activeRestore := 0
+            SetTimer(job.timer, 0)
+            if job.listener
+                OnMessage(ShellEventMessage(), job.listener, 0)
+        }
+    }
+
+    static OnBrowserEvent(event, hwnd, *) {
+        ; 创建或激活时窗口标题可能尚未就绪，只做有限次补查。
+        if !hwnd || !(event = 1 || event = 4 || event = 0x8004)
+            return
+        job := this.activeRestore
+        if !job || !job.listener
+            return
+        try {
+            exe := WinGetProcessName(hwnd)
+            if exe != "WeChatAppEx.exe" && exe != "Weixin.exe"
+                return
+            if this.activeRestore = job {
+                job.retries := 4
+                SetTimer(job.timer, -80)
             }
         }
+    }
 
+    static ResumeRestore() {
+        if job := this.activeRestore
+            this.UpdateRestore(job)
+    }
+
+    ; 新布局取代旧布局。微信链接可能在普通程序超时后才打开。
+    static UpdateRestore(job) {
+        if this.activeRestore != job
+            return 0
+        SetWinDelay(-1)
+        if job.pending.Count
+            LayoutApps.Poll(job.pending, job.matches, job.avail)
+        if this.activeRestore != job
+            return 0
+        launching := 0
+        for i, e in job.pending.Clone() {
+            if this.WaitForWeChat(e)
+                continue
+            if A_TickCount >= job.deadline
+                job.pending.Delete(i)
+            else
+                launching++
+        }
+        result := this.ApplyReady(job, launching)
+        if this.activeRestore = job {
+            if !job.pending.Count
+                this.StopRestore()
+            else if launching
+                SetTimer(job.timer, -120)
+            else if job.retries > 0 {
+                job.retries--
+                SetTimer(job.timer, -200)
+            }
+        }
+        return result
+    }
+
+    static ApplyReady(job, launching) {
+        if job.placed = job.matches.Count && job.launching = launching
+            return job.placed
+        lateLink := job.placed >= 0 && !job.launching
+        job.launching := launching
+        name := job.name, entries := job.entries, matches := job.matches
+        minimizeOthers := job.minimize, sshNote := job.ssh
+        monCount := MonitorGetCount()
+        plan := []
         missing := ""
         for i, e in entries {
             if !matches.Has(i) || !WinExist(matches[i].hwnd) {
+                if job.pending.Has(i) && this.WaitForWeChat(e)
+                    continue
                 missing .= (missing = "" ? "" : "、") (e.title != "" ? e.title : e.exe)
                 continue
             }
             hwnd := matches[i].hwnd
+            if lateLink && job.processed.Has(i)
+                continue
 
             mon := Min(Max(1, e.mon), monCount)
             MonitorGetWorkArea(mon, &waL, &waT, &waR, &waB)
@@ -455,12 +579,46 @@ class Layout {
             })
         }
 
-        ; 非空布局全部失败时保留桌面，显式保存的空布局仍可用于清场。
+        if job.placed != matches.Count && (plan.Length || !entries.Length) {
+            if lateLink
+                job.minimize := false
+            this.PlaceWindows(job, plan)
+            if lateLink
+                return matches.Count
+            job.minimize := false
+        }
+        job.placed := matches.Count
+        if launching {
+            ShowTip("正在打开 " launching " 个程序…", 1200)
+            return plan.Length
+        }
         if entries.Length && !plan.Length {
+            if job.pending.Count && missing = "" {
+                ShowTip(this.WeChatHint(job.pending), 1800)
+                return 0
+            }
             ShowTip("未能恢复：" missing sshNote, 3500, "FF4D4F")
             return 0
         }
+        missedTabs := job.missedTabs
+        if !entries.Length {
+            ShowTip("空布局 [" name "] " (minimizeOthers ? "已最小化无关窗口" : "保持当前窗口"), 1800)
+            return 0
+        }
+        note := missedTabs ? "，" missedTabs " 个终端未能切回标签页" : ""
+        if job.missedQuery != ""
+            note .= "，未切回 " job.missedQuery "，请检查 Navicat 收藏夹"
+        if job.pending.Count
+            note .= "，" this.WeChatHint(job.pending)
+        if missing != ""
+            note .= "，未恢复：" missing
+        ShowTip("已恢复布局 [" name "] (" plan.Length "/" entries.Length " 个窗口)" note sshNote, note || sshNote ? 3500 : 1800, "39C5BB")
+        return plan.Length
+    }
 
+    static PlaceWindows(job, plan) {
+        entries := job.entries, matches := job.matches
+        minimizeOthers := job.minimize, avail := job.avail
         ; 1. 异步批量最小化无关窗口 (ShowWindowAsync 并行触发, 不逐个阻塞等动画)
         if minimizeOthers {
             for w in avail {
@@ -480,10 +638,14 @@ class Layout {
         }
 
         ; 窗口已还原，再选中保存的标签。最后统一处理窗口层级和焦点。
-        missedTabs := 0
         for i, w in matches {
+            if job.processed.Has(i) || !WinExist(w.hwnd)
+                continue
+            job.processed[i] := true
+            if w.exe = "navicat.exe" && entries[i].title != "" && !NavicatQuery.Restore(w.hwnd, entries[i].title)
+                job.missedQuery := entries[i].title
             if w.exe = "WindowsTerminal.exe" && entries[i].title != "" && !this.RestoreTab(entries[i], w)
-                missedTabs++
+                job.missedTabs++
         }
 
         ; 3. 用 DeferWindowPos 原子批量移位 + 排 Z-order (一帧内同时就位, 不逐个闪烁)
@@ -536,16 +698,6 @@ class Layout {
             ; 激活主窗 (w1)
             try WinActivate(plan[1].hwnd)
         }
-
-        if !entries.Length {
-            ShowTip("空布局 [" name "] " (minimizeOthers ? "已最小化无关窗口" : "保持当前窗口"), 1800)
-            return 0
-        }
-        note := missedTabs ? "，" missedTabs " 个终端未能切回标签页" : ""
-        if missing != ""
-            note .= "，未恢复：" missing
-        ShowTip("已恢复布局 [" name "] (" plan.Length "/" entries.Length " 个窗口)" note sshNote, note || sshNote ? 3500 : 1800, "39C5BB")
-        return plan.Length
     }
 
     static FindTab(e, w) {
@@ -628,10 +780,18 @@ class Layout {
             }
             return candidate
         }
+        if e.exe = "Weixin.exe" && e.title != "" {
+            for w in avail
+                if !w.used && w.exe = e.exe && w.title = e.title
+                    return w
+            return ""
+        }
         ; 普通应用和旧快照沿用原有顺序，优先同类名。
         for w in avail
             if !w.used && w.exe = e.exe && w.cls = e.cls
                 return w
+        if e.exe = "WeChatAppEx.exe" || e.exe = "navicat.exe"
+            return ""
         for w in avail
             if !w.used && w.exe = e.exe
                 return w

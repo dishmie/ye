@@ -2,7 +2,7 @@
 class TerminalTabs {
     static Read(hwnd) {
         static uia := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
-        static condition := this.TabCondition(uia)
+        static condition := this.TypeCondition(uia, 50019)
         ComCall(6, uia, "Ptr", hwnd, "Ptr*", &ptr := 0) ; ElementFromHandle
         root := ComValue(13, ptr)
         ComCall(6, root, "Int", 4, "Ptr", ComObjValue(condition), "Ptr*", &ptr := 0) ; FindAll descendants
@@ -24,15 +24,15 @@ class TerminalTabs {
         return tabs
     }
 
-    static TabCondition(uia) {
-        ; ControlType = TabItem，VARIANT(VT_I4) 按值传递。
+    static TypeCondition(uia, controlType) {
+        ; UIA_ControlTypePropertyId，VARIANT(VT_I4) 按值传递。
         if A_PtrSize = 8 {
             value := Buffer(24, 0)
             NumPut("UShort", 3, value)
-            NumPut("Int", 50019, value, 8)
+            NumPut("Int", controlType, value, 8)
             ComCall(23, uia, "Int", 30003, "Ptr", value, "Ptr*", &ptr := 0)
         } else
-            ComCall(23, uia, "Int", 30003, "Int64", 3, "Int64", 50019, "Ptr*", &ptr := 0)
+            ComCall(23, uia, "Int", 30003, "Int64", 3, "Int64", controlType, "Ptr*", &ptr := 0)
         return ComValue(13, ptr)
     }
 

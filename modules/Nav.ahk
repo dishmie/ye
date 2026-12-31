@@ -30,6 +30,7 @@
 ;   r                  鼠标归中
 ;   , / .              上一标签 / 下一标签，叠加 Alt 插入时间 / 日期
 ;   y / p              复制 / 粘贴
+;   Alt+/ 或 \ 或 i    选区优先，否则转换剪贴板的斜杠方向
 ;   t                  置顶 / 取消置顶当前窗口
 ;   Alt+滚轮 / Alt+中键 调节当前窗口透明度 / 还原 100%
 ;   ; / '              降低 / 提高屏幕亮度 (内置屏 WMI + 外接屏 DDC/CI)
@@ -41,8 +42,10 @@
 ; ==============================================================================
 
 class Nav {
+    static tapMenuLabel := "单键大写"
     static capsDown := false
     static capsUsed := false
+    static slashKey := ""
     static pressedAt := 0
     static altHeld := 0          ; 被拦截的 Alt，左键为 1，右键为 2
     static clickInterval := 0
@@ -129,7 +132,35 @@ class Nav {
             Features.Bind("Nav.ResetAlpha", prefix "MButton", (*) => this.ResetAlpha(), chord)
         }
 
+        ; 连发按下事件只转换一次，避免替换选区后又改到剪贴板。
+        for key, id in Map("/", "Nav.Slash", "\", "Nav.Backslash", "i", "Nav.InvertSlash") {
+            action := ObjBindMethod(this, "ConvertSlash", key)
+            Features.Bind(id, key, action, chord)
+            Features.Bind(id, "!" key, action, chord)
+            Features.Bind(id, "~*" key " up", (*) => Nav.slashKey := "", ObjBindMethod(this, "IsSlashHeld", key))
+        }
+
+        this.InitTapMenu()
         this.RestoreState()
+    }
+
+    static InitTapMenu() {
+        A_TrayMenu.Insert("1&", this.tapMenuLabel, (*) => this.ToggleTap())
+        A_TrayMenu.Insert("2&")
+        this.SyncTapMenu()
+    }
+
+    static SyncTapMenu() {
+        if Features.Enabled("Nav.Tap")
+            A_TrayMenu.Check(this.tapMenuLabel)
+        else
+            A_TrayMenu.Uncheck(this.tapMenuLabel)
+    }
+
+    static ToggleTap() {
+        try Features.Toggle("Nav.Tap")
+        catch as e
+            ShowTip("单键大写设置失败：" e.Message, 2500, "FF4D4F")
     }
 
     static RestoreState() {
@@ -155,6 +186,7 @@ class Nav {
             && (A_TickCount - this.pressedAt <= Config.Nav.tapMs)
         this.capsDown := false
         this.altHeld := 0
+        this.slashKey := ""
         if tap && Features.Enabled("Nav.Tap")
             SetCapsLockState(GetKeyState("CapsLock", "T") ? "Off" : "On")
     }
@@ -165,6 +197,16 @@ class Nav {
     }
 
     static HasAltChord() => this.capsDown && (this.altHeld || GetKeyState("Alt"))
+
+    static IsSlashHeld(key, *) => this.slashKey = key
+
+    static ConvertSlash(key, *) {
+        if this.slashKey = key
+            return
+        this.slashKey := key
+        this.capsUsed := true
+        SlashText.Run(key = "i" ? "invert" : key)
+    }
 
     ; 闭包工厂: 避免在 for 循环里直接捕获变量导致全部指向最后一项
     static MoveHandler(dir) {

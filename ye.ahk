@@ -43,9 +43,11 @@ A_MaxHotkeysPerInterval := Config.HotkeyRate.maxPerInterval
 #Include lib\Osd.ahk
 #Include lib\Util.ahk
 #Include lib\Features.ahk
+#Include lib\SlashText.ahk
 #Include lib\RapidOcr.ahk
 #Include lib\TerminalTabs.ahk
 #Include lib\XPipe.ahk
+#Include lib\NavicatQuery.ahk
 #Include lib\LayoutApps.ahk
 #Include modules\Indicator.ahk
 #Include modules\Nav.ahk

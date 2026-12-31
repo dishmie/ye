@@ -110,6 +110,9 @@ class Palette {
             { id: "Sms.Listen", icon: "📡", color: "0284C7", title: "开 / 关短信验证码监听",   desc: "后台定时轮询手机验证码",              hotkey: "大写+F9",       kw: "sms listen watch duanxin jianting",            needPrev: false, run: () => Sms.Toggle() },
             { id: "Basic.Hugo", icon: "✍", color: "059669", title: "新建 Hugo 博文",          desc: "在博客目录执行 hugo new posts/...",   hotkey: "Alt+Shift+N",   kw: "hugo blog post bowen xinjian",                 needPrev: false, run: () => Basic.NewHugoPost() },
             { id: "Basic.Code", icon: "{}", color: "6366F1", title: "修复剪贴板代码块",        desc: "剥离外层表格/引用包装并粘贴",         hotkey: "大写+F7",       kw: "code block markdown xiufu daimakuai",          needPrev: true,  run: () => Basic.FixCodeBlock() },
+            { id: "Nav.Slash", icon: "/", color: "0D9488", title: "统一为正斜杠 /", desc: "优先替换选中文本，无选区时转换剪贴板", hotkey: "大写+Alt+/", kw: "slash path xiegang 路径", needPrev: true, run: () => SlashText.Run("/") },
+            { id: "Nav.Backslash", icon: "\", color: "0D9488", title: "统一为反斜杠 \", desc: "优先替换选中文本，无选区时转换剪贴板", hotkey: "大写+Alt+\", kw: "backslash path fanxiegang 路径", needPrev: true, run: () => SlashText.Run("\") },
+            { id: "Nav.InvertSlash", icon: "/\", color: "0D9488", title: "斜杠取反", desc: "逐个互换 / 和 \，优先处理选区，其次剪贴板", hotkey: "大写+Alt+I", kw: "invert swap slash path xiegang qufan 路径 反斜杠", needPrev: true, run: () => SlashText.Run("invert") },
             { id: "Basic.Wifi", icon: "📶", color: "EA580C", title: "重置 AX211 网卡",         desc: "提权运行 fix_wifi.bat 修复网络",      hotkey: "大写+F8",       kw: "wifi network reset wangluo wangka",            needPrev: false, run: () => Basic.FixWifi() },
             { id: "Nav.Interval", icon: "🖱", color: "64748B", title: "设置鼠标连点间隔",        desc: "修改 大写+V 连点毫秒间隔",            hotkey: "大写+M",        kw: "click autoclick interval liandian",            needPrev: false, run: () => Nav.SetClickInterval() },
             { id: "Nav.Date", icon: "📅", color: "0D9488", title: "复制今日日期",            desc: "复制 YYYY/MM/DD 到剪贴板",            hotkey: "大写+Alt+.",        kw: "date today riqi jintian",                      needPrev: false, run: () => this.CopyVal(A_YYYY "/" A_MM "/" A_DD, "已复制日期") },
@@ -120,7 +123,9 @@ class Palette {
         ]
 
         ; 仅有快捷键的功能只能点击右侧开关管理。
-        this.AddSwitch("Nav.Tap", "轻点切换大小写", "大写键", "caps lock tap")
+        this.commands.Push({id: "Nav.Tap", title: "单键大写", alias: "大写", hotkey: "大写键", icon: "⚙"
+                          , color: "64748B", kw: "capslock caps lock tap daxie danjian F13"
+                          , desc: "轻点切换大小写，关闭后仍可按住使用组合键"})
         this.AddSwitch("Nav.Move", "方向移动与行首行尾", "大写+H/J/K/L/0/4", "move hjkl")
         this.AddSwitch("Nav.Jump", "跳到文末或文首", "大写+G/GG", "jump gg")
         this.AddSwitch("Nav.LeftClick", "鼠标左键单击", "大写+F", "left click")

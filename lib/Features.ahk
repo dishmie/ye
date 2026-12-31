@@ -47,6 +47,12 @@ class Features {
             try Hotkey(binding.key, enable ? "On" : "Off")
             finally HotIf()
         }
+        if id = "Nav.Tap" {
+            Nav.SyncTapMenu()
+            ; 关闭轻点切换时退出已锁定的大写，保留 F13 的组合键。
+            if !enable && GetKeyState("CapsLock", "T")
+                SetCapsLockState("Off")
+        }
         ; 停用前已打开的后台任务也要停止，避免失去关闭入口。
         if (!enable && id = "Nav.Awake" && Nav.awake)
             Nav.ToggleAwake()

@@ -96,11 +96,8 @@ class Indicator {
 
     ; 切回已置顶的窗口时，Windows 会重新排列置顶层。
     static WatchActivation() {
-        shellMsg := DllCall("RegisterWindowMessage", "Str", "SHELLHOOK", "UInt")
-        if shellMsg && DllCall("RegisterShellHookWindow", "Ptr", A_ScriptHwnd) {
+        if shellMsg := ShellEventMessage()
             OnMessage(shellMsg, ObjBindMethod(this, "OnShellEvent"))
-            OnExit((*) => (DllCall("DeregisterShellHookWindow", "Ptr", A_ScriptHwnd), 0))
-        }
     }
 
     static OnShellEvent(event, hwnd, *) {

@@ -418,10 +418,10 @@ class LayoutApps {
         return true
     }
 
-    static StartMissing(entries, matches, avail) {
-        pending := Map(), cache := {}
+    static StartMissing(entries, matches, avail, skipSSH := false) {
+        pending := Map(), cache := {}, startedWeixin := false
         for i, e in entries {
-            if matches.Has(i)
+            if matches.Has(i) || (skipSSH && XPipe.Titles(e).Length)
                 continue
             if e.exe = "WindowsTerminal.exe" {
                 if !this.ResolveTerminalScript(e.title, cache)
@@ -436,6 +436,20 @@ class LayoutApps {
                 }
                 if matches.Has(i)
                     continue
+            }
+            ; 运行微信不能打开朋友圈，重复运行还可能弹出新登录框。
+            if e.exe = "Weixin.exe" {
+                pending[i] := e
+                if e.title != "朋友圈" && !startedWeixin && !ProcessExist(e.exe) {
+                    startedWeixin := true
+                    try this.Launch(e, cache)
+                }
+                continue
+            }
+            ; 微信内置浏览器只能由微信打开，等用户点击链接。
+            if e.exe = "WeChatAppEx.exe" {
+                pending[i] := e
+                continue
             }
             ; 每个程序独立启动，找不到、被拒绝或启动异常都不影响下一项。
             try {
@@ -467,27 +481,19 @@ class LayoutApps {
         return windows
     }
 
-    static Wait(pending, matches, avail, deadline) {
-        if !pending.Count
-            return
+    static Poll(pending, matches, avail) {
         claimed := Map()
         for i, w in matches
             claimed[w.hwnd] := true
-        ; 只补未匹配的位置，保留 XPipe 已经创建或选中的窗口。
-        loop {
-            windows := this.Candidates(pending, claimed)
-            for i, e in pending.Clone() {
-                w := Layout.PickMatchingWindow(windows, e)
-                if !w
-                    continue
-                w.used := true
-                matches[i] := w
-                claimed[w.hwnd] := true
-                pending.Delete(i)
-            }
-            if !pending.Count || A_TickCount >= deadline
-                break
-            Sleep 120
+        windows := this.Candidates(pending, claimed)
+        for i, e in pending.Clone() {
+            w := Layout.PickMatchingWindow(windows, e)
+            if !w
+                continue
+            w.used := true
+            matches[i] := w
+            claimed[w.hwnd] := true
+            pending.Delete(i)
         }
         for w in avail
             if claimed.Has(w.hwnd)

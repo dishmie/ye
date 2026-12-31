@@ -56,3 +56,16 @@ ToggleOrRun(targetWin, targetExe) {
     else
         try Run(targetExe)
 }
+
+; 各模块共享脚本窗口的注册，分别管理自己的消息回调。
+ShellEventMessage() {
+    static msg := 0
+    if !msg {
+        id := DllCall("RegisterWindowMessage", "Str", "SHELLHOOK", "UInt")
+        if id && DllCall("RegisterShellHookWindow", "Ptr", A_ScriptHwnd) {
+            msg := id
+            OnExit((*) => (DllCall("DeregisterShellHookWindow", "Ptr", A_ScriptHwnd), 0))
+        }
+    }
+    return msg
+}
